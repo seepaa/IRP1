@@ -121,7 +121,7 @@ source /opt/ros/jazzy/setup.bash
 colcon build --packages-select proj1         # must end with "Finished <<< proj1"
 source install/setup.bash                    # loads your workspace into this terminal
 ros2 pkg prefix proj1                        # should print ~/ros2_ws/install/proj1
-ros2 launch proj1 robot.launch.py
+ros2 launch proj1 robot.launch.py mapper:=true
 ```
 
 You should see, in order:

@@ -20,8 +20,8 @@ the simulator; Project 2 uses a new launch file instead of editing it.
   to, and lab rules require it to be off before the robot is docked.
 - *Kept the reflex-disable step.* The Create 3 turns its bump reflexes back
   on after every reboot, and they would fight our halt behavior.
-- *Mapper is now optional* (`mapper:=false` by default). Project 2 doesn't
-  require mapping.
+- *Mapper is on by default* (`mapper:=true`). Project 2 requires the mapper
+  to run and publish `/map`. `mapper:=false` turns it off for testing.
 - *New tuning arguments:* `forward_speed`, `turn_speed` and `halt_on_cliff`,
   so the robot can be tuned in the lab without editing code.
 

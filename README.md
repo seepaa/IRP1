@@ -121,7 +121,7 @@ source /opt/ros/jazzy/setup.bash
 colcon build --packages-select proj1         # must end with "Finished <<< proj1"
 source install/setup.bash                    # loads your workspace into this terminal
 ros2 pkg prefix proj1                        # should print ~/ros2_ws/install/proj1
-ros2 launch proj1 robot.launch.py
+ros2 launch proj1 robot.launch.py mapper:=true   # mapper is required for Project 2
 ```
 
 You should see, in order:
@@ -134,12 +134,12 @@ Optional settings go on the end of the launch line. Press Ctrl+C to stop
 first, then relaunch with them, for example:
 
 ```bash
-ros2 launch proj1 robot.launch.py forward_speed:=0.08 turn_speed:=0.4
-ros2 launch proj1 robot.launch.py halt_on_cliff:=false
+ros2 launch proj1 robot.launch.py mapper:=true forward_speed:=0.08 turn_speed:=0.4
+ros2 launch proj1 robot.launch.py mapper:=true halt_on_cliff:=false
 ```
 
 All options: `forward_speed:=0.1` (m/s), `turn_speed:=0.5` (rad/s),
-`mapper:=true` (also publish `/map`), `halt_on_cliff:=false`,
+`mapper:=false` (skip the mapper; it is on by default and required for Project 2), `halt_on_cliff:=false`,
 `start_lidar:=false`, `disable_reflexes:=false`, `stamped:=false`.
 
 Do **not** use the Project 1 `ROS_LOCALHOST_ONLY=0` / `ROS_DOMAIN_ID=42`

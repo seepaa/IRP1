@@ -10,11 +10,11 @@ already publish /scan, /odom, /hazard_detection and /tf and accept
 * starts the lidar motor (and stops it again on Ctrl+C),
 * turns off the Create 3's built-in bump reflexes,
 * runs the reactive controller with speeds suited to the lab, and
-* optionally runs the occupancy mapper.
+* runs the occupancy mapper (on by default; ``mapper:=false`` turns it off).
 
 Tuning is done through launch arguments, e.g.::
 
-    ros2 launch proj1 robot.launch.py forward_speed:=0.08 mapper:=true
+    ros2 launch proj1 robot.launch.py forward_speed:=0.08 turn_speed:=0.4
 """
 
 import subprocess
@@ -92,8 +92,8 @@ def generate_launch_description():
             'halt_on_cliff', default_value='true', choices=['true', 'false'],
             description='Halt on cliff / wheel-drop hazards as well as bumps'),
         DeclareLaunchArgument(
-            'mapper', default_value='false', choices=['true', 'false'],
-            description='Also run the occupancy-grid mapper (/map)'),
+            'mapper', default_value='true', choices=['true', 'false'],
+            description='Run the occupancy-grid mapper (/map); required for Project 2'),
     ]
 
     # Blocks until the robot's /start_motor service is discovered.

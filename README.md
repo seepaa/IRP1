@@ -165,7 +165,7 @@ source ~/ros2_ws/install/setup.bash
 Start the keyboard controller:
 
 ```bash
-ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -p stamped:=true
+ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -p stamped:=true -r cmd_vel:=/teleop_cmd
 ```
 
 Click into this terminal before pressing keys: `i` forward, `j`/`l` turn, `k`

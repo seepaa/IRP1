@@ -34,6 +34,7 @@ setup(
         'console_scripts': [
             'reactive_node = proj1.reactive_node:main',
             'occupancy_mapper = proj1.occupancy_mapper:main',
+            'tour_recorder = proj1.tour_recorder:main',
         ],
     },
 )

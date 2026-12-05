@@ -17,8 +17,8 @@ Package `proj1`:
 
 # Project 2: physical TurtleBot 4
 
-You need four terminals. Terminal 1 is an SSH session on the robot; Terminals
-0, 2 and 3 run on the lab desktop. Replace anything in `<angle brackets>` with
+You need four or five terminals. Terminal 1 is an SSH session on the robot; Terminals
+0, 2, 3 and 4 run on the lab desktop. Replace anything in `<angle brackets>` with
 your own values. The robot's own drivers already publish `/scan`, `/odom`,
 `/hazard_detection` and `/tf`, so no Gazebo is involved.
 
@@ -28,6 +28,7 @@ your own values. The robot's own drivers already publish `/scan`, `/odom`,
 | 1 | Robot (SSH) | Check the robot is up, undock it |
 | 2 | Desktop | Launch the project |
 | 3 | Desktop | Keyboard control |
+| 4 | Desktop | Record a tour (optional) |
 
 > **Watch for the handout typo.** The OU handout prints
 > `export ROS_DISCOVERY_SERVER:"..."` with a colon. It must be `=`. With the
@@ -39,15 +40,18 @@ If the repo is not on this machine yet:
 
 ```bash
 mkdir -p ~/ros2_ws/src && cd ~/ros2_ws/src
-git clone -b project-2 https://github.com/seepaa/IRP1
+git clone -b final-project https://github.com/seepaa/IRP1
 ```
 
-If it is already there from Project 1:
+If it is already there from Project 1 or 2:
 
 ```bash
 cd ~/ros2_ws/src/IRP1
-git fetch && git checkout project-2 && git pull
+git fetch && git switch final-project && git pull
 ```
+
+Only `~/ros2_ws/src/IRP1` gets built. Edits made in any other copy of the repo
+(for example `~/IRP1`) do not reach the robot.
 
 Then build:
 
@@ -63,26 +67,29 @@ afterwards.
 ## Terminal 1: robot (SSH)
 
 Put the robot on the floor, lifting it by the base only (never by the tower or
-sensors). Then log in (password: `student`) and check its topics:
+sensors). Then log in (password: `student`) and check that the lidar driver
+is publishing:
 
 ```bash
 ssh student@<robotName>.cs.nor.ou.edu
-ros2 topic list
+ros2 topic info /scan
 ```
 
-The list must include `/scan`, `/tf` and `/odom`. If any are missing, restart
-the daemon, wait for the startup chime, and check again:
+It must show `Publisher count: 1`. `ros2 topic list` is not enough: it lists
+`/scan` even when nothing publishes it. If the count is 0, start the lidar
+driver and leave it running in this terminal:
 
 ```bash
-turtlebot4-daemon-restart
-ros2 topic list
+ros2 launch turtlebot4_bringup rplidar.launch.py
 ```
 
-If they are still missing, start the robot's bringup by hand:
+It should print `RPLidar health status : '0'` and `current scan mode: ...`.
+Do not run `turtlebot4_bringup robot.launch.py` here: those nodes are already
+running on the robot, so it starts duplicates and still has no lidar.
 
-```bash
-ros2 launch turtlebot4_bringup robot.launch.py
-```
+Robot names and numbers (`robot-setup.sh` prints the number):
+`sulcata` 0, `snapper` 1, `loggerhead` 2, `testudo` 3, `galapagos` 4,
+`terrapin` 5, `leatherback` 6, `hawksbill` 7, `matamata` 8, `softshell` 9.
 
 If the robot is on its dock, undock it:
 
@@ -90,7 +97,8 @@ If the robot is on its dock, undock it:
 ros2 action send_goal /undock irobot_create_msgs/action/Undock "{}"
 ```
 
-Leave this terminal open; you may need it to stop the LiDAR at the end.
+Leave this terminal open. If the lidar driver is running in it, closing it
+stops `/scan`. It is also needed to stop the LiDAR at the end.
 
 ## Terminal 2: launch the project (desktop)
 
@@ -101,7 +109,9 @@ robot-setup.sh
 ```
 
 It prints a list of commands. Run them in order, using the numbers it printed
-(note the `=` after `ROS_DISCOVERY_SERVER`):
+(note the `=` after `ROS_DISCOVERY_SERVER`). The number of `;` before the IP
+equals the robot number, so copy the line exactly as printed. For
+`leatherback` it is `";;;;;;10.194.16.40:11811;"` (six `;`):
 
 ```bash
 unset ROS_LOCALHOST_ONLY
@@ -126,9 +136,14 @@ ros2 launch proj1 robot.launch.py mapper:=true   # mapper is required for Projec
 
 You should see, in order:
 
-1. The LiDAR starts spinning.
-2. `Create 3 reflexes disabled`
-3. `Behavior: forward`, and the robot starts driving.
+1. `Waiting for /odom and /scan...` once or twice, then the LiDAR spins.
+2. `Lidar yaw offset: 90.0 deg`
+3. `Create 3 reflexes disabled`
+4. `Behavior: forward`, and the robot starts driving.
+
+One `No TF base_link <- rplidar_link yet; skipping scan.` warning from the
+mapper at startup is normal. If `Waiting for /odom and /scan...` repeats for
+more than 20 s, see "If something goes wrong", item 3.
 
 Optional settings go on the end of the launch line. Press Ctrl+C to stop
 first, then relaunch with them, for example:
@@ -147,20 +162,22 @@ exports here: they put the terminal on a different network than the robot.
 
 ## Terminal 3: keyboard control (desktop)
 
-Open a new terminal. Run the setup script, then the same exports as Terminal 2
-(with the numbers it prints), then load ROS and the project:
+Open a new terminal. Run the same exports as Terminal 2 (same numbers), then
+load ROS and the project. Every new terminal needs all of these lines,
+including `unset ROS_LOCALHOST_ONLY`:
 
 ```bash
-robot-setup.sh
 unset ROS_LOCALHOST_ONLY
 export ROS_DOMAIN_ID=<number it printed>
 export ROS_DISCOVERY_SERVER=";;;;;;;;<IP it printed>:11811;"
 export ROS_SUPER_CLIENT=True
-ros2 daemon stop
-ros2 daemon start
 source /opt/ros/jazzy/setup.bash
 source ~/ros2_ws/install/setup.bash
 ```
+
+Leave out `ros2 daemon stop; ros2 daemon start` here. Restarting the daemon
+while the launch is running crashes the launch's reflex-disable step (Ubuntu
+shows a "ros2 stopped" crash window).
 
 Start the keyboard controller:
 
@@ -172,6 +189,33 @@ Click into this terminal before pressing keys: `i` forward, `j`/`l` turn, `k`
 stop. Each key press takes control for 5 s, then the robot drives itself
 again. A bump still halts the robot. Lower the speeds with `z` and `c` to
 about 0.1 m/s and 0.2 rad/s.
+
+## Terminal 4: record a tour (desktop)
+
+Open a new terminal with the same lines as Terminal 3 (exports and `source`,
+no daemon restart), then start the recorder:
+
+```bash
+ros2 run proj1 tour_recorder
+```
+
+Drive the route with the keyboard in Terminal 3. At each stop, press `k` and
+mark it from one more terminal set up the same way:
+
+```bash
+ros2 service call /tour_recorder/mark_stop std_srvs/srv/Trigger
+```
+
+At the end, save:
+
+```bash
+ros2 service call /tour_recorder/save_tour std_srvs/srv/Trigger
+```
+
+The tour is saved to `~/tours/tour.json`, in the `odom` frame, with a
+breadcrumb about every 0.25 m. Odometry resets when the robot reboots, so
+replay a tour in the same session it was recorded in. To check a stop, run
+`ros2 run tf2_ros tf2_echo odom base_link` while marking it and compare x/y.
 
 ## Stopping after the demo
 
@@ -210,6 +254,17 @@ about 0.1 m/s and 0.2 rad/s.
    `ros2 topic hz /scan` on the desktop. No data means the LiDAR isn't
    spinning; start it from Terminal 1:
    `ros2 service call /start_motor std_srvs/srv/Empty "{}"`
+
+   If the LiDAR spins but `ros2 topic info /scan` shows `Publisher count: 0`,
+   the robot's lidar driver is not running. Start it in Terminal 1 and leave
+   it running (`turtlebot4-daemon-restart` does not fix this, and `student`
+   cannot use `sudo`):
+
+```bash
+   ros2 launch turtlebot4_bringup rplidar.launch.py
+```
+
+   Then press Ctrl+C in Terminal 2 and launch again.
 4. **`No TF base_link <- rplidar_link yet` keeps repeating** — check the
    robot's transforms with `ros2 topic echo /tf_static --once`.
 5. **Logs `Behavior: forward` but the robot doesn't move** — Ctrl+C, then

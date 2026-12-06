@@ -15,9 +15,14 @@ let a lower-priority behavior act (the first non-``None`` command wins):
                   started it finishes even if the obstacle disappears.
 4. avoid       -- asymmetric obstacles within 1 ft in front: turn away from
                   the closer side. Reflex: only while the obstacle is there.
-5. random_turn -- after every 1 ft of forward travel, turn by an angle drawn
+5. nav         -- commands from the tour runner on ``/nav_cmd``
+                  (``geometry_msgs/Twist``). Used only while fresh: after
+                  ``nav_timeout`` seconds without a message the robot falls
+                  back to the behaviors below. Sits under avoid, so safety
+                  behaviors always win over the tour.
+6. random_turn -- after every 1 ft of forward travel, turn by an angle drawn
                   uniformly from [-15, +15] deg.
-6. forward     -- drive straight ahead.
+7. forward     -- drive straight ahead.
 """
 
 import math
@@ -121,6 +126,10 @@ class SubsumptionController(Node):
         # last key in charge this long before handing back to autonomy.
         self.teleop_timeout = self.declare_parameter(
             'teleop_timeout', 5.0).value                         # s
+        # The tour runner publishes at 10 Hz, so a short timeout means a
+        # crashed or stalled runner stops steering almost at once.
+        self.nav_timeout = self.declare_parameter(
+            'nav_timeout', 0.5).value                            # s
         rate = self.declare_parameter('control_rate_hz', 10.0).value
 
         cmd_type = TwistStamped if self.stamped else Twist
@@ -138,6 +147,10 @@ class SubsumptionController(Node):
             self.hazard_callback, qos_profile_sensor_data)
         self.create_subscription(
             cmd_type, '/teleop_cmd', self.teleop_callback, 10)
+        # Plain Twist: an internal topic between project nodes, so it does
+        # not need to follow the robot's stamped /cmd_vel type.
+        self.create_subscription(
+            Twist, '/nav_cmd', self.nav_callback, 10)
 
         # Used to find where the lidar points relative to the robot base.
         self.tf_buffer = Buffer()
@@ -161,6 +174,10 @@ class SubsumptionController(Node):
         self.teleop_twist = None
         self.teleop_time = None
 
+        # Tour runner (navigation) state.
+        self.nav_twist = None
+        self.nav_time = None
+
         # Latched turn used by escape (fixed action pattern) and random turn.
         self.turn_target = None
         self.turn_owner = None
@@ -171,6 +188,7 @@ class SubsumptionController(Node):
             ('teleop', self.teleop),
             ('escape', self.escape),
             ('avoid', self.avoid),
+            ('nav', self.nav),
             ('random_turn', self.random_turn),
             ('forward', self.forward),
         )
@@ -194,6 +212,11 @@ class SubsumptionController(Node):
         """Store the latest keyboard command and when it arrived."""
         self.teleop_twist = msg.twist if self.stamped else msg
         self.teleop_time = self.get_clock().now()
+
+    def nav_callback(self, msg):
+        """Store the latest tour runner command and when it arrived."""
+        self.nav_twist = msg
+        self.nav_time = self.get_clock().now()
 
     def odom_callback(self, msg):
         """Track heading and distance travelled forward (for random turn)."""
@@ -338,8 +361,18 @@ class SubsumptionController(Node):
             return self.make_cmd(0.0, angular)
         return None
 
+    def nav(self):
+        """5. Follow the tour runner's command while it is fresh."""
+        if self.nav_twist is None:
+            return None
+        age = self.get_clock().now() - self.nav_time
+        if age > Duration(seconds=self.nav_timeout):
+            return None
+        return self.make_cmd(
+            self.nav_twist.linear.x, self.nav_twist.angular.z)
+
     def random_turn(self):
-        """5. After every 1 ft of forward travel, turn U(-15, +15) deg."""
+        """6. After every 1 ft of forward travel, turn U(-15, +15) deg."""
         if self.turn_owner == 'random_turn':
             return self.continue_turn()
         if self.forward_travel >= self.random_turn_interval:
@@ -350,7 +383,7 @@ class SubsumptionController(Node):
         return None
 
     def forward(self):
-        """6. Drive straight ahead."""
+        """7. Drive straight ahead."""
         return self.make_cmd(self.forward_speed, 0.0)
 
     # ------------------------------------------------------------------

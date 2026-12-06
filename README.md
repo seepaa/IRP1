@@ -217,6 +217,32 @@ breadcrumb about every 0.25 m. Odometry resets when the robot reboots, so
 replay a tour in the same session it was recorded in. To check a stop, run
 `ros2 run tf2_ros tf2_echo odom base_link` while marking it and compare x/y.
 
+## Terminal 4: run a tour (desktop)
+
+Stop the recorder (Ctrl+C) and drive the robot back to where the recording
+started. Then, in the same terminal:
+
+```bash
+ros2 run proj1 tour_runner
+```
+
+The runner follows the breadcrumbs, pauses 10 s at each stop, and parks at
+the end. The controller log in Terminal 2 shows `Behavior: nav` while it
+steers; a bump, escape or avoid still takes over. The runner logs
+`Arrived at stop_1: error X cm` at each stop and appends the same numbers to
+`~/tours/results.csv`. Options, for example:
+
+```bash
+ros2 run proj1 tour_runner --ros-args -p pause_duration:=5.0 -p max_speed:=0.08
+```
+
+To test the nav input by hand, without a tour (Ctrl+C to stop; the robot
+goes back to wandering within 0.5 s):
+
+```bash
+ros2 topic pub -r 10 /nav_cmd geometry_msgs/msg/Twist "{linear: {x: 0.05}}"
+```
+
 ## Stopping after the demo
 
 1. Press Ctrl+C in Terminal 2. It prints `Stopping lidar motor...`.

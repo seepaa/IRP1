@@ -190,6 +190,40 @@ Last updated Dec 6, 2026.
 - **Talking point:** "The sequencing layer is a three-state machine that
   never touches the wheels directly."
 
+### 17. `/nav_cmd` is plain `Twist`; the runner keeps publishing while paused
+
+- **Choice:** `/nav_cmd` uses `geometry_msgs/Twist`, not `TwistStamped`.
+  During a pause and after the tour ends, the runner sends zero commands.
+- **Why:** it is an internal topic between project nodes, so it does not
+  have to follow the robot's stamped `/cmd_vel` type. Sending zeros keeps
+  the nav behavior in control, so the robot holds still at a stop and parks
+  at the end instead of wandering.
+- **Side effect:** avoid still outranks nav, so a person stepping within
+  1 ft of a paused robot makes it turn away. Safe, but it moves the robot
+  off the stop.
+- **Poster:** Approach details; Discussion (safety vs. holding position).
+
+### 18. Tour runner logs its own stop accuracy
+
+- **Choice:** at each stop, the runner logs the distance from the robot to
+  the recorded stop and appends it to `~/tours/results.csv`.
+- **Why:** collects the report's stop-accuracy data automatically during
+  every run, with no hand measurement.
+- **Caveat:** this is error in odometry coordinates. It shows how well the
+  robot follows its own odometry, not drift; a tape measure check on the
+  floor at a few stops shows the real-world error.
+- **Poster:** Results.
+- **Talking point:** "Every run writes its own accuracy log, so the results
+  come straight from the robot."
+
+### 19. If TF is missing, the runner stops steering
+
+- **Choice:** with no pose, the runner publishes nothing; after 0.5 s the
+  controller ignores `/nav_cmd` and uses its own behaviors.
+- **Why:** cognizant failure: steering blind is worse than handing control
+  back.
+- **Poster:** Approach details (3T skills report failure).
+
 ## Project 2 lessons that shaped the design
 
 - Teleop must be remapped to `/teleop_cmd`; without it the controller

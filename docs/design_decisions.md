@@ -387,6 +387,25 @@ Last updated Dec 7, 2026.
   resume; the 20 s give-up also worked.
 - **Poster:** Discussion (simulation vs. real robot); failure table.
 
+### 29. Chimes for the moments a visitor needs to notice (Dec 7)
+
+- **Choice (Kiara):** sound only where the robot's behavior changes in a
+  way people should notice: "uh oh" when the path is blocked, "uh oh" then
+  "quack quack" when someone lags behind and it waits, a happy rise when
+  the group catches up, "uh oh" when it gives up after 20 s, and a jingle
+  at the end. No chime at ordinary stops.
+- **How:** tunes are plain data in `chimes.py` (pitch in Hz, length in s),
+  mapped from tour events, tested with pytest (pitches 200 to 2000 Hz,
+  every event under 2 s); the tour runner publishes them on `/cmd_audio`.
+- **Quack:** two quick high-to-low pairs (494 to 370 Hz). A deeper and a
+  six-step "real duck" version were tried; Kiara kept the original.
+- **Limit:** the Create 3 speaker takes only pitch and length per note, no
+  waveform or filter, so character comes from pitch steps and rhythm.
+- **Tool:** a browser chime board (link in the handoff) to hear and edit
+  tunes and copy them back as Python or as a `ros2 topic pub` command.
+- **Poster:** Approach details (human-robot interaction); D.U.C.K. theme.
+- **Talking point:** "The robot quacks when its ducklings fall behind."
+
 ## Project 2 lessons that shaped the design
 
 - Teleop must be remapped to `/teleop_cmd`; without it the controller

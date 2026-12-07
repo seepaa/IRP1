@@ -17,18 +17,111 @@ Package `proj1`:
 
 # Project 2: physical TurtleBot 4
 
-You need four or five terminals. Terminal 1 is an SSH session on the robot; Terminals
-0, 2, 3 and 4 run on the lab desktop. Replace anything in `<angle brackets>` with
-your own values. The robot's own drivers already publish `/scan`, `/odom`,
-`/hazard_detection` and `/tf`, so no Gazebo is involved.
+You need five terminals. Terminal 1 is an SSH session on the robot;
+Terminals 2 to 5 run on the lab desktop (Terminal 0 builds the code once).
+Replace anything in `<angle brackets>` with your own values. The robot's own
+drivers already publish `/scan`, `/odom`, `/hazard_detection` and `/tf`, so no
+Gazebo is involved.
 
 | Terminal | Runs on | Purpose |
 |---|---|---|
 | 0 | Desktop | Download and build the code (once) |
-| 1 | Robot (SSH) | Check the robot is up, undock it |
-| 2 | Desktop | Launch the project |
+| 1 | Robot (SSH) | Lidar driver, undock |
+| 2 | Desktop | Launch the controller and mapper |
 | 3 | Desktop | Keyboard control |
-| 4 | Desktop | Record a tour (optional) |
+| 4 | Desktop | Record a tour, then run it |
+| 5 | Desktop | Save the tour (and other service calls) |
+
+## Quick start: all five terminals (copy and paste)
+
+These blocks are filled in for `leatherback` (robot 6, `10.194.16.40`). For
+another robot, run `robot-setup.sh` and use the domain number and
+`ROS_DISCOVERY_SERVER` line it prints instead (the number of `;` before the
+IP equals the robot number). Paste each block into its own new terminal, in
+order. The sections after this one explain every step.
+
+**Terminal 1, robot (SSH, password `student`):**
+
+```bash
+ssh student@leatherback.cs.nor.ou.edu
+```
+
+```bash
+ros2 topic info /scan
+```
+
+If it shows `Publisher count: 0`, start the lidar driver and leave it running
+(if it shows 2, see Terminal 1 below):
+
+```bash
+ros2 launch turtlebot4_bringup rplidar.launch.py
+```
+
+**Terminal 2, controller and mapper** (the only terminal that restarts the
+daemon; `forward_speed:=0.0` keeps the robot still between key presses, which
+recording and demos need):
+
+```bash
+unset ROS_LOCALHOST_ONLY
+export ROS_DOMAIN_ID=6
+export ROS_DISCOVERY_SERVER=";;;;;;10.194.16.40:11811;"
+export ROS_SUPER_CLIENT=True
+ros2 daemon stop; ros2 daemon start
+source /opt/ros/jazzy/setup.bash
+source ~/ros2_ws/install/setup.bash
+ros2 launch proj1 robot.launch.py forward_speed:=0.0
+```
+
+Wait for `Behavior: forward`.
+
+**Terminal 3, keyboard:**
+
+```bash
+unset ROS_LOCALHOST_ONLY
+export ROS_DOMAIN_ID=6
+export ROS_DISCOVERY_SERVER=";;;;;;10.194.16.40:11811;"
+export ROS_SUPER_CLIENT=True
+source /opt/ros/jazzy/setup.bash
+source ~/ros2_ws/install/setup.bash
+ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -p stamped:=true -r cmd_vel:=/teleop_cmd
+```
+
+**Terminal 4, tour recorder, then tour runner.** Drive the robot onto the
+tape mark with Terminal 3 and press `k` first, then:
+
+```bash
+unset ROS_LOCALHOST_ONLY
+export ROS_DOMAIN_ID=6
+export ROS_DISCOVERY_SERVER=";;;;;;10.194.16.40:11811;"
+export ROS_SUPER_CLIENT=True
+source /opt/ros/jazzy/setup.bash
+source ~/ros2_ws/install/setup.bash
+ros2 run proj1 tour_recorder
+```
+
+Drive the route; press `k` at each stop (it marks the stop). After saving in
+Terminal 5, press Ctrl+C here, put the robot back on the mark facing the same
+way, take your hands off the keyboard, and run:
+
+```bash
+ros2 run proj1 tour_runner
+```
+
+**Terminal 5, save the tour and other service calls:**
+
+```bash
+unset ROS_LOCALHOST_ONLY
+export ROS_DOMAIN_ID=6
+export ROS_DISCOVERY_SERVER=";;;;;;10.194.16.40:11811;"
+export ROS_SUPER_CLIENT=True
+source /opt/ros/jazzy/setup.bash
+source ~/ros2_ws/install/setup.bash
+alias mark='ros2 service call /tour_recorder/mark_stop std_srvs/srv/Trigger'
+alias save='ros2 service call /tour_recorder/save_tour std_srvs/srv/Trigger'
+```
+
+Type `save` when the route is done (and `mark` if `k` ever fails to mark a
+stop).
 
 > **Watch for the handout typo.** The OU handout prints
 > `export ROS_DISCOVERY_SERVER:"..."` with a colon. It must be `=`. With the
@@ -306,6 +399,29 @@ counts. With `log_sectors:=true` it also logs `Group behind on path (m)`
 Options: `party_distance` (1.5 m), `party_corridor` (0.4 m),
 `party_absent_after` (3 s), `party_resume_after` (1 s),
 `party_give_up_after` (20 s). To turn it off: `-p party_check:=false`.
+
+### Chimes
+
+The tour runner plays short tunes on the Create 3 speaker (`/cmd_audio`):
+
+| When | Sound |
+|---|---|
+| Path blocked | "uh oh" (two falling notes) |
+| Someone lagged behind, robot waits | "uh oh", then "quack quack" |
+| Group caught up, tour continues | quick happy rise |
+| Nobody came back after 20 s | "uh oh" |
+| Tour done | short finishing jingle |
+
+The tunes are plain data in `proj1/proj1/chimes.py` (pitch in Hz and length
+in seconds per note); edit them there and rebuild. To play one by hand, for
+example the quack:
+
+```bash
+ros2 topic pub --once /cmd_audio irobot_create_msgs/msg/AudioNoteVector "{append: false, notes: [{frequency: 494, max_runtime: {nanosec: 60000000}}, {frequency: 370, max_runtime: {nanosec: 140000000}}, {frequency: 494, max_runtime: {nanosec: 60000000}}, {frequency: 370, max_runtime: {nanosec: 140000000}}]}"
+```
+
+The speaker only takes a pitch and a length for each note, with its own fixed
+tone (no waveform or filter). To turn the chimes off: `-p chimes:=false`.
 
 ## Stopping after the demo
 

@@ -263,6 +263,29 @@ goes back to wandering within 0.5 s):
 ros2 topic pub -r 10 /nav_cmd geometry_msgs/msg/Twist "{linear: {x: 0.05}}"
 ```
 
+### Someone in the way (blocked-path recovery)
+
+On by default. If something is within 0.5 m straight ahead during a tour,
+the runner logs `Path blocked (0.45 m ahead); waiting` and the robot stops.
+When the way has been clear for 1 s it logs `Way clear; resuming the tour`.
+If it is still blocked after 10 s it logs `Still blocked after 10 s; detour
+1 of 2` and drives around on the side with more room, then rejoins the
+path. After 2 detours on one leg it just waits. Every event is appended to
+`~/tours/events.csv`.
+
+To see what the lidar sectors read (for example, whether the tower posts
+show up behind the robot with nobody there):
+
+```bash
+ros2 run proj1 tour_runner --ros-args -p log_sectors:=true
+```
+
+If one sector always reads a small distance with nothing there, ignore
+those angles, for example `-p blanked_angles_deg:="[170.0, 175.0]"`
+(degrees in the robot frame, 0 = ahead, positive = left, in start/end
+pairs). To turn recovery off for a run:
+`-p recover_blocked:=false`.
+
 ## Stopping after the demo
 
 1. Press Ctrl+C in Terminal 2. It prints `Stopping lidar motor...`.

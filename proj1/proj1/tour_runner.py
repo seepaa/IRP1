@@ -20,6 +20,16 @@ carried back to the mark. Older tours are in plain ``odom``, which resets
 when the robot reboots, so those only work in the session they were
 recorded in.
 
+Recovery (``recover_blocked``, on by default): the node summarizes each
+lidar scan into front, left, right and rear distances (``proj1.perception``)
+and passes it to the follower, which stops for something within
+``block_distance`` ahead, resumes when it has been clear for ``clear_time``,
+and drives around it after ``detour_after`` seconds. Every blocked, detour
+and resume event is logged and appended to ``events_path`` (CSV), for the
+failure table. If no scan has arrived for ``scan_timeout`` seconds the
+follower gets no scan and keeps driving; the controller's escape and avoid
+stay as the safety net underneath.
+
 Parameters:
     tour_path (str, '~/tours/tour.json'): tour file to run.
     results_path (str, '~/tours/results.csv'): stop accuracy log.
@@ -33,6 +43,27 @@ Parameters:
     max_turn (float, 0.5): rad/s, turn rate cap.
     turn_gain (float, 1.5): rad/s per rad of heading error.
     max_heading_error_deg (float, 60.0): no forward motion past this.
+    recover_blocked (bool, True): stop, wait and detour for blockages.
+    events_path (str, '~/tours/events.csv'): recovery event log.
+    block_distance (float, 0.5): m, stop when something is this close ahead.
+    clear_time (float, 1.0): s, way must stay clear this long to resume.
+    detour_after (float, 10.0): s blocked before driving around.
+    detour_offset (float, 0.6): m to the side of the path.
+    detour_ahead (int, 4): breadcrumbs past the blockage to aim for.
+    max_detours (int, 2): detours per leg between stops.
+    detour_block_distance (float, 0.3): m, blocked distance during a detour.
+    scan_timeout (float, 0.5): s, older scans are ignored.
+    front_half_angle_deg (float, 20.0): front sector half width.
+    side_min_angle_deg (float, 30.0), side_max_angle_deg (float, 90.0):
+        side sectors.
+    rear_half_angle_deg (float, 30.0): rear sector half width.
+    blanked_angles_deg (float list, empty): (start, end) pairs in the
+        robot frame to ignore, e.g. ``[170.0, 175.0, -175.0, -170.0]``.
+    log_sectors (bool, False): log the sector distances every 2 s, for
+        checking the lidar on the robot.
+
+Subscribes:
+    /scan (sensor_msgs/LaserScan): only with ``recover_blocked``.
 
 Publishes:
     /nav_cmd (geometry_msgs/Twist): suggested motion for the controller.
@@ -52,7 +83,10 @@ from geometry_msgs.msg import Twist
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.parameter import Parameter
+from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
+from sensor_msgs.msg import LaserScan
 from tf2_ros import Buffer
 from tf2_ros import TransformException
 from tf2_ros import TransformListener
@@ -60,6 +94,9 @@ from tf2_ros import TransformListener
 from proj1.go_to_point import GoToPointConfig
 from proj1.go_to_point import Pose2D
 from proj1.occupancy_mapper import yaw_from_quaternion
+from proj1.perception import SectorConfig
+from proj1.perception import summarize_scan
+from proj1.reactive_node import lookup_sensor_transform
 from proj1.tour import load_tour
 from proj1.tour import to_start_frame
 from proj1.tour_follower import FollowerConfig
@@ -68,6 +105,21 @@ from proj1.tour_follower import TourFollower
 
 RESULTS_HEADER = ['time', 'stop', 'recorded_x', 'recorded_y',
                   'reached_x', 'reached_y', 'error_m']
+EVENTS_HEADER = ['time', 'event', 'next_stop', 'front_m', 'x', 'y']
+RECOVERY_EVENTS = (TourEvent.BLOCKED, TourEvent.DETOUR, TourEvent.RESUMED)
+
+
+def append_row(path, header, row):
+    """Append ``row`` to a CSV file, writing ``header`` if it is new."""
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    new_file = not os.path.exists(path)
+    with open(path, 'a', newline='', encoding='utf-8') as f:
+        writer = csv.writer(f)
+        if new_file:
+            writer.writerow(header)
+        writer.writerow(row)
 
 
 class TourRunner(Node):
@@ -92,6 +144,16 @@ class TourRunner(Node):
             pause_duration=self.declare_parameter(
                 'pause_duration', 10.0).value,
             skip_window=self.declare_parameter('skip_window', 4).value,
+            block_distance=self.declare_parameter(
+                'block_distance', 0.5).value,
+            clear_time=self.declare_parameter('clear_time', 1.0).value,
+            detour_after=self.declare_parameter('detour_after', 10.0).value,
+            detour_offset=self.declare_parameter(
+                'detour_offset', 0.6).value,
+            detour_ahead=self.declare_parameter('detour_ahead', 4).value,
+            max_detours=self.declare_parameter('max_detours', 2).value,
+            detour_block_distance=self.declare_parameter(
+                'detour_block_distance', 0.3).value,
             steering=GoToPointConfig(
                 max_speed=self.declare_parameter('max_speed', 0.1).value,
                 max_turn=self.declare_parameter('max_turn', 0.5).value,
@@ -100,6 +162,33 @@ class TourRunner(Node):
                     'max_heading_error_deg', 60.0).value)),
         )
 
+        self.recover_blocked = self.declare_parameter(
+            'recover_blocked', True).value
+        self.events_path = os.path.expanduser(self.declare_parameter(
+            'events_path', '~/tours/events.csv').value)
+        self.scan_timeout = self.declare_parameter(
+            'scan_timeout', 0.5).value                           # s
+        self.log_sectors = self.declare_parameter(
+            'log_sectors', False).value
+        # Declared by type so the default can be an empty list.
+        blanked_deg = self.declare_parameter(
+            'blanked_angles_deg', Parameter.Type.DOUBLE_ARRAY).value or []
+        if len(blanked_deg) % 2:
+            raise ValueError('blanked_angles_deg needs (start, end) pairs')
+        blanked = [(math.radians(blanked_deg[i]),
+                    math.radians(blanked_deg[i + 1]))
+                   for i in range(0, len(blanked_deg), 2)]
+        self.sectors = SectorConfig(
+            front_half_angle=math.radians(self.declare_parameter(
+                'front_half_angle_deg', 20.0).value),
+            side_min_angle=math.radians(self.declare_parameter(
+                'side_min_angle_deg', 30.0).value),
+            side_max_angle=math.radians(self.declare_parameter(
+                'side_max_angle_deg', 90.0).value),
+            rear_half_angle=math.radians(self.declare_parameter(
+                'rear_half_angle_deg', 30.0).value),
+            blanked=blanked)
+
         # Fail loudly at start rather than drive with no tour.
         tour = load_tour(tour_path)
         self.fixed_frame = tour.frame
@@ -107,15 +196,27 @@ class TourRunner(Node):
         self.start = None   # Pose2D in fixed_frame when the tour started
         self.follower = TourFollower(tour, config)
         self.start_time = None
+        self.stops = tour.stops
+
+        # Latest scan summary and when it arrived (None until a scan).
+        self.scan = None
+        self.scan_time = None
+        self.lidar_yaw = None   # lidar mounting angle from TF, cached
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.nav_pub = self.create_publisher(Twist, '/nav_cmd', 10)
+        if self.recover_blocked:
+            self.create_subscription(
+                LaserScan, '/scan', self.scan_callback,
+                qos_profile_sensor_data)
         self.create_timer(1.0 / rate, self.control_loop)
 
         self.get_logger().info(
             f'Loaded {tour_path}: {len(tour.breadcrumbs)} breadcrumbs, '
-            f'{len(tour.stops)} stops, frame {self.fixed_frame}')
+            f'{len(tour.stops)} stops, frame {self.fixed_frame}; '
+            f'blocked-path recovery '
+            f'{"on" if self.recover_blocked else "off"}')
 
     def lookup_pose(self):
         """Return the robot's Pose2D in the tour frame, or None."""
@@ -127,6 +228,34 @@ class TourRunner(Node):
         t = tf.transform
         return Pose2D(t.translation.x, t.translation.y,
                       yaw_from_quaternion(t.rotation))
+
+    def scan_callback(self, msg):
+        """Summarize a scan into front/left/right/rear distances."""
+        if self.lidar_yaw is None:
+            tf = lookup_sensor_transform(
+                self.tf_buffer, self.base_frame, msg.header.frame_id)
+            if tf is None:
+                self.get_logger().warn(
+                    f'No TF {self.base_frame} <- {msg.header.frame_id} '
+                    'yet; ignoring scans', throttle_duration_sec=5.0)
+                return
+            self.lidar_yaw = yaw_from_quaternion(tf.transform.rotation)
+        self.scan = summarize_scan(
+            msg.ranges, msg.angle_min, msg.angle_increment,
+            msg.range_min, msg.range_max, self.lidar_yaw, self.sectors)
+        self.scan_time = self.now_seconds()
+        if self.log_sectors:
+            s = self.scan
+            self.get_logger().info(
+                f'Sectors (m): front {s.front:.2f}, left {s.left:.2f}, '
+                f'right {s.right:.2f}, rear {s.rear:.2f}',
+                throttle_duration_sec=2.0)
+
+    def fresh_scan(self, now):
+        """Return the latest scan summary, or None if it is too old."""
+        if self.scan is None or now - self.scan_time > self.scan_timeout:
+            return None
+        return self.scan
 
     def now_seconds(self):
         """Return the node clock's time in seconds."""
@@ -154,12 +283,19 @@ class TourRunner(Node):
                 pose.x, pose.y, pose.yaw,
                 self.start.x, self.start.y, self.start.yaw))
 
-        step = self.follower.step(pose, now)
+        scan = self.fresh_scan(now) if self.recover_blocked else None
+        if self.recover_blocked and scan is None:
+            self.get_logger().warn(
+                'No recent /scan; blocked-path check paused',
+                throttle_duration_sec=5.0)
+        step = self.follower.step(pose, now, scan)
         if step.event is TourEvent.ARRIVED_AT_STOP:
             self.record_stop(step.stop, pose)
         elif step.event is TourEvent.TOUR_DONE:
             self.get_logger().info(
                 f'Tour done in {now - self.start_time:.1f} s; parked')
+        elif step.event in RECOVERY_EVENTS:
+            self.record_event(step.event, pose, scan)
 
         msg = Twist()
         msg.linear.x = step.command.linear
@@ -172,22 +308,40 @@ class TourRunner(Node):
         self.get_logger().info(
             f'Arrived at {stop.name}: error {error * 100:.1f} cm; pausing')
         try:
-            folder = os.path.dirname(self.results_path)
-            if folder:
-                os.makedirs(folder, exist_ok=True)
-            new_file = not os.path.exists(self.results_path)
-            with open(self.results_path, 'a', newline='',
-                      encoding='utf-8') as f:
-                writer = csv.writer(f)
-                if new_file:
-                    writer.writerow(RESULTS_HEADER)
-                writer.writerow([
-                    datetime.now().isoformat(timespec='seconds'), stop.name,
-                    f'{stop.x:.3f}', f'{stop.y:.3f}',
-                    f'{pose.x:.3f}', f'{pose.y:.3f}', f'{error:.3f}'])
+            append_row(self.results_path, RESULTS_HEADER, [
+                datetime.now().isoformat(timespec='seconds'), stop.name,
+                f'{stop.x:.3f}', f'{stop.y:.3f}',
+                f'{pose.x:.3f}', f'{pose.y:.3f}', f'{error:.3f}'])
         except OSError as err:
             # Losing a results row must not stop the tour.
             self.get_logger().error(f'Could not write results: {err}')
+
+    def next_stop_name(self):
+        """Name of the stop the robot is heading to, or 'end'."""
+        for stop in self.stops:
+            if stop.breadcrumb_index >= self.follower.index:
+                return stop.name
+        return 'end'
+
+    def record_event(self, event, pose, scan):
+        """Log a recovery event and append it to the events CSV."""
+        front = scan.front if scan is not None else math.inf
+        messages = {
+            TourEvent.BLOCKED: f'Path blocked ({front:.2f} m ahead); waiting',
+            TourEvent.DETOUR: (
+                f'Still blocked after {self.follower.config.detour_after:.0f}'
+                f' s; detour {self.follower.detours_used} of '
+                f'{self.follower.config.max_detours}'),
+            TourEvent.RESUMED: 'Way clear; resuming the tour',
+        }
+        self.get_logger().info(messages[event])
+        try:
+            append_row(self.events_path, EVENTS_HEADER, [
+                datetime.now().isoformat(timespec='seconds'), event.value,
+                self.next_stop_name(), f'{front:.2f}',
+                f'{pose.x:.3f}', f'{pose.y:.3f}'])
+        except OSError as err:
+            self.get_logger().error(f'Could not write events: {err}')
 
 
 def main(args=None):

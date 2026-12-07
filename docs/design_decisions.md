@@ -324,8 +324,9 @@ Last updated Dec 7, 2026.
   OpenCV, which is risky to port this week, and the software rubric scores
   lower when performance comes from existing software. Sectors are enough
   to answer "is something in front" and "is someone behind".
-- **Limitation:** a wall or chair behind the robot looks like a person.
-  Detecting legs is future work.
+- **Limitation:** a wall or chair behind the robot looks like a person in
+  the rear sector. Decision 26 solves this for the party check. Detecting
+  legs is future work.
 - **Poster:** Approach details; Related work (leg detection); Future work.
 
 ### 25. Party lost: stop and wait now, backtrack last
@@ -337,8 +338,54 @@ Last updated Dec 7, 2026.
 - **Why:** at a stop the group gathers around the robot, not behind it, so
   checking there would cause false alarms. Waiting is simple and safe;
   backtracking adds risk during demo week.
-- **Status:** design agreed Dec 7, not yet built.
+- **Status:** waiting built and tested on the robot Dec 7 (decisions 26
+  to 28). Backtracking not built.
 - **Poster:** Approach details; Future work (backtracking, if not done).
+
+### 26. Group = someone on the path just driven (Dec 7)
+
+- **Problem:** the rear sector alone counts tables, chairs and other
+  robots behind the robot as "the group" (the lab was busy with other
+  TurtleBots on Dec 7).
+- **Options:** only count lidar returns on the path just driven; detect
+  motion between scans; detect legs.
+- **Choice:** the path. `group_distance()` in `perception.py` converts each
+  return behind the robot into the tour frame and counts it only if it is
+  within `party_corridor` (0.4 m) of the breadcrumbs just passed. The
+  check starts once the robot is `party_distance` into the tour.
+- **Why:** the robot drove through that space moments ago, so it was free;
+  anything on it now moved in, which is someone following. Simple, pure
+  Python, unit tested, and no existing people detector needed. Motion
+  detection needs every scan moved into the odom frame and loses people
+  who stand still; leg detection is research-level for this week.
+- **Limitation:** people walking beside the path, not on it, are not
+  counted.
+- **Poster:** Approach details; Discussion.
+- **Talking point:** "The robot uses its own path as a map of free space
+  to tell people from furniture."
+
+### 27. Party distance 1.5 m: ducks in a row (Dec 7)
+
+- **Options:** 2.5 m (first suggestion) or 1.5 m.
+- **Choice:** 1.5 m, Kiara's choice: the room is small, and a close line
+  behind the robot fits the D.U.C.K. "ducks in a row" theme.
+- **Evidence:** on the robot, a person following read 0.5 to 0.9 m, and
+  dropping back read 1.6 to 2.2 m in the rear sector, so 1.5 m separates
+  them.
+- **Poster:** Approach details; theme.
+
+### 28. Resume only after someone is back for 1 s (Dec 7)
+
+- **Problem found on the robot:** a person lingering near 1.5 m flickered
+  in and out of range, so the robot stopped, resumed after 1 s, and
+  stopped again.
+- **Options:** require a steady 1 s presence; or a closer resume distance
+  (1.0 m) than the stop distance (1.5 m).
+- **Choice:** steady 1 s (`party_resume_after`), Kiara's choice; the same
+  idea as the 1 s `clear_time` for a blocked path.
+- **Result:** next run, lingering at 1.5 m gave one wait and a clean
+  resume; the 20 s give-up also worked.
+- **Poster:** Discussion (simulation vs. real robot); failure table.
 
 ## Project 2 lessons that shaped the design
 
@@ -349,6 +396,9 @@ Last updated Dec 7, 2026.
   times out when hazard messages stop (same idea as decision 2).
 - On `leatherback`, `/scan` once had no publisher although the lidar spun;
   restarting the robot's `rplidar.launch.py` fixed it.
+- Two lidar drivers once ran at once on `leatherback` (`Publisher count:
+  2`); neither sent usable scans, so the tour runner got none. The
+  controller did not notice, because it only waits for the first scan.
 - On these robots the Create 3 is behind a relay (`create3_repub`), so the
   launch cannot disable its bump reflexes ("Node not found"); the robot
   backs up briefly after a bump before the halt takes over.

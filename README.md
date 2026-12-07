@@ -75,9 +75,13 @@ ssh student@<robotName>.cs.nor.ou.edu
 ros2 topic info /scan
 ```
 
-It must show `Publisher count: 1`. `ros2 topic list` is not enough: it lists
-`/scan` even when nothing publishes it. If the count is 0, start the lidar
-driver and leave it running in this terminal:
+It must show exactly `Publisher count: 1`. `ros2 topic list` is not enough:
+it lists `/scan` even when nothing publishes it. If the count is 0, start
+the lidar driver and leave it running in this terminal. If the count is 2,
+two drivers are fighting over the lidar and neither sends usable scans:
+press Ctrl+C on the one in this terminal, check again, and start it again
+only if the count drops to 0.
+
 
 ```bash
 ros2 launch turtlebot4_bringup rplidar.launch.py
@@ -285,6 +289,23 @@ those angles, for example `-p blanked_angles_deg:="[170.0, 175.0]"`
 (degrees in the robot frame, 0 = ahead, positive = left, in start/end
 pairs). To turn recovery off for a run:
 `-p recover_blocked:=false`.
+
+### Waiting for the group (party check)
+
+On by default. Once the robot is 1.5 m into the tour, it looks for someone
+on the path it just drove, within 1.5 m behind it. Only lidar returns
+within 0.4 m of that path count, so tables, chairs and other robots beside
+the path are ignored. If nobody is there for 3 s while driving between
+stops, it logs `Nobody following for 3 s; waiting for the group` and stops.
+Once someone has been back on the path for 1 s it logs `Group caught up;
+continuing`. After 20 s with nobody it logs `Nobody came back after 20 s;
+continuing without waiting until the next stop`. The pause at a stop never
+counts. With `log_sectors:=true` it also logs `Group behind on path (m)`
+(`inf` means nobody).
+
+Options: `party_distance` (1.5 m), `party_corridor` (0.4 m),
+`party_absent_after` (3 s), `party_resume_after` (1 s),
+`party_give_up_after` (20 s). To turn it off: `-p party_check:=false`.
 
 ## Stopping after the demo
 

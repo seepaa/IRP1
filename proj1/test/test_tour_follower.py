@@ -1,6 +1,9 @@
 """Tests for proj1.tour_follower (no ROS needed)."""
 
+import math
+
 from proj1.go_to_point import Pose2D
+from proj1.perception import ScanSummary
 from proj1.tour import Point
 from proj1.tour import Stop
 from proj1.tour import Tour
@@ -106,3 +109,111 @@ def test_skip_ahead_limited_to_window():
     follower = TourFollower(straight_tour(10), CONFIG)
     follower.step(at(2.0, 0.5), 0.0)
     assert follower.index == 4          # 0 + skip_window
+
+
+# --- Recovery: blocked path and detour ------------------------------------
+
+def scan(front=5.0, left=5.0, right=5.0):
+    """A ScanSummary with the given sector distances (m)."""
+    return ScanSummary(front=front, left=left, right=right)
+
+
+def test_no_scan_means_never_blocked():
+    """Without a scan the follower keeps driving (old behavior)."""
+    follower = TourFollower(straight_tour(6), CONFIG)
+    assert follower.step(at(0.0), 0.0).command.linear > 0.0
+
+
+def test_stops_when_something_is_close_ahead():
+    """A person 0.4 m ahead: stop and report BLOCKED."""
+    follower = TourFollower(straight_tour(6), CONFIG)
+    step = follower.step(at(0.0), 0.0, scan(front=0.4))
+    assert step.event is TourEvent.BLOCKED
+    assert follower.state is FollowState.BLOCKED
+    assert step.command.linear == 0.0 and step.command.angular == 0.0
+
+
+def test_resumes_only_after_clear_time():
+    """A brief clear gap is not enough; a steady one resumes the tour."""
+    follower = TourFollower(straight_tour(6), CONFIG)
+    follower.step(at(0.0), 0.0, scan(front=0.4))
+    follower.step(at(0.0), 1.0, scan())            # clear starts
+    assert follower.step(at(0.0), 1.5, scan()).command.linear == 0.0
+    step = follower.step(at(0.0), 2.0, scan())     # clear for 1.0 s
+    assert step.event is TourEvent.RESUMED
+    assert step.command.linear > 0.0
+
+
+def test_blocked_again_restarts_clear_timer():
+    """Clear, then blocked again, then clear: the 1 s starts over."""
+    follower = TourFollower(straight_tour(6), CONFIG)
+    follower.step(at(0.0), 0.0, scan(front=0.4))
+    follower.step(at(0.0), 1.0, scan())
+    follower.step(at(0.0), 1.5, scan(front=0.4))
+    follower.step(at(0.0), 2.0, scan())
+    assert follower.step(at(0.0), 2.5, scan()).command.linear == 0.0
+
+
+def test_detour_after_waiting_goes_to_freer_side():
+    """Blocked for detour_after: detour to the side with more room."""
+    follower = TourFollower(straight_tour(10), CONFIG)
+    follower.step(at(0.0), 0.0, scan(front=0.4, left=0.5, right=3.0))
+    step = follower.step(at(0.0), 10.0,
+                         scan(front=0.4, left=0.5, right=3.0))
+    assert step.event is TourEvent.DETOUR
+    assert follower.state is FollowState.DETOUR
+    target = follower.detour_target
+    assert target.y < 0.0                          # right side (more room)
+    assert target.x > 0.25                         # further along the path
+
+
+def test_detour_reached_rejoins_path():
+    """At the detour point the follower goes back to the breadcrumbs."""
+    follower = TourFollower(straight_tour(10), CONFIG)
+    follower.step(at(0.0), 0.0, scan(front=0.4, right=3.0))
+    follower.step(at(0.0), 10.0, scan(front=0.4, right=3.0))
+    target = follower.detour_target
+    step = follower.step(at(target.x, target.y), 12.0, scan())
+    assert follower.state is FollowState.FOLLOWING
+    assert step.event is TourEvent.RESUMED
+
+
+def test_max_detours_then_keep_waiting():
+    """After max_detours on one leg, the robot waits instead."""
+    config = FollowerConfig(detour_after=10.0, max_detours=1)
+    follower = TourFollower(straight_tour(10), config)
+    follower.step(at(0.0), 0.0, scan(front=0.4))
+    follower.step(at(0.0), 10.0, scan(front=0.4))        # detour 1
+    follower.step(at(0.0), 11.0, scan(front=0.25))       # blocked again
+    step = follower.step(at(0.0), 30.0, scan(front=0.4))
+    assert follower.state is FollowState.BLOCKED
+    assert step.event is TourEvent.NONE
+
+
+def test_detour_never_aims_past_next_stop():
+    """The detour point is beside the next stop at the furthest."""
+    follower = TourFollower(straight_tour(10, stop_indexes=[2]), CONFIG)
+    follower.step(at(0.0), 0.0, scan(front=0.4))
+    follower.step(at(0.0), 10.0, scan(front=0.4))
+    assert math.isclose(follower.detour_target.x, 0.5)   # stop at x=0.5
+
+
+def test_detour_starts_while_person_still_ahead():
+    """The person is still 0.4 m ahead when the detour begins: keep going."""
+    follower = TourFollower(straight_tour(10), CONFIG)
+    room_right = scan(front=0.4, left=0.5, right=3.0)
+    follower.step(at(0.0), 0.0, room_right)
+    follower.step(at(0.0), 10.0, room_right)
+    step = follower.step(at(0.0), 10.1, room_right)
+    assert follower.state is FollowState.DETOUR
+    assert step.command.angular < 0.0            # turning right, around
+
+
+def test_detour_stops_if_someone_steps_right_in_front():
+    """During a detour, something within 0.3 m still stops the robot."""
+    follower = TourFollower(straight_tour(10), CONFIG)
+    follower.step(at(0.0), 0.0, scan(front=0.4))
+    follower.step(at(0.0), 10.0, scan(front=0.4))
+    step = follower.step(at(0.0), 10.1, scan(front=0.25))
+    assert follower.state is FollowState.BLOCKED
+    assert step.event is TourEvent.BLOCKED

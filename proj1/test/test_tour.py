@@ -7,6 +7,7 @@ import pytest
 from proj1.tour import load_tour
 from proj1.tour import Point
 from proj1.tour import save_tour
+from proj1.tour import should_auto_mark
 from proj1.tour import should_drop_breadcrumb
 from proj1.tour import Stop
 from proj1.tour import to_start_frame
@@ -72,3 +73,22 @@ def test_old_tour_files_load_as_odom():
     """A tour saved before relative_to_start existed is plain odom."""
     tour = tour_from_dict({'frame': 'odom', 'breadcrumbs': [], 'stops': []})
     assert tour.relative_to_start is False
+
+
+def test_auto_mark_on_stop_key_after_moving():
+    """A zero command marks a stop once the robot is far enough away."""
+    start = Point(0.0, 0.0)
+    assert should_auto_mark(0.0, 0.0, start, Point(1.0, 0.0), 0.25)
+
+
+def test_auto_mark_ignores_motion_commands():
+    """Driving or turning keys never mark a stop."""
+    start = Point(0.0, 0.0)
+    assert not should_auto_mark(0.1, 0.0, start, Point(1.0, 0.0), 0.25)
+    assert not should_auto_mark(0.0, 0.5, start, Point(1.0, 0.0), 0.25)
+
+
+def test_auto_mark_no_duplicate_at_same_spot():
+    """A second zero command near the last stop is ignored."""
+    last_stop = Point(1.0, 0.0)
+    assert not should_auto_mark(0.0, 0.0, last_stop, Point(1.1, 0.0), 0.25)

@@ -217,10 +217,17 @@ alias mark='ros2 service call /tour_recorder/mark_stop std_srvs/srv/Trigger'
 alias save='ros2 service call /tour_recorder/save_tour std_srvs/srv/Trigger'
 ```
 
-Drive the route with the keyboard in Terminal 3. At each stop, press `k`,
-then type `mark` in Terminal 5 once (marking twice makes two stops at the
-same spot). At the end, type `save`. The reply should be
+Drive the route with the keyboard in Terminal 3. At each stop, press `k`:
+while the recorder runs, `k` stops the robot **and** marks a stop, and the
+recorder prints `Marked stop_N at (...)`. A `k` within 0.25 m of the last
+stop (or the start) is ignored, so pressing it twice does not make two
+stops. At the end, type `save` in Terminal 5. The reply should be
 `Saved N stops and M breadcrumbs to /home/<user>/tours/tour.json`.
+
+If `k` does not print `Marked`, type `mark` in Terminal 5 instead; it always
+works. To record without `k` marking stops, start the recorder with
+`ros2 run proj1 tour_recorder --ros-args -p mark_on_stop_key:=false` and
+use `mark`.
 
 ## Terminal 4: run a tour (desktop)
 

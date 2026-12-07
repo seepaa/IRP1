@@ -7,6 +7,11 @@ robot has moved ``breadcrumb_spacing`` metres. Calling ``~/mark_stop``
 records the current pose as the next stop; ``~/save_tour`` writes everything
 to ``tour_path`` as JSON (format in ``proj1.tour``).
 
+With ``mark_on_stop_key`` (on by default), pressing the keyboard's stop key
+(``k``) also marks a stop: the recorder listens to ``/teleop_cmd`` and marks
+one on a zero command, if the robot is at least ``min_stop_spacing`` from
+the last stop (or the start). This only happens while the recorder runs.
+
 Everything is stored relative to the robot's pose when recording starts
 (x straight ahead, y to the left), so start the recorder with the robot on
 the start mark. The tour runner must start on the same mark, facing the
@@ -20,6 +25,14 @@ Parameters:
     breadcrumb_spacing (float, 0.25): metres between breadcrumbs.
     sample_rate_hz (float, 10.0): how often the pose is checked.
     tour_path (str, '~/tours/tour.json'): where ``~/save_tour`` writes.
+    mark_on_stop_key (bool, True): mark a stop when ``k`` is pressed.
+    min_stop_spacing (float, 0.25): m, closest a ``k`` stop can be to the
+        last stop or the start.
+    stamped (bool, True): ``/teleop_cmd`` is TwistStamped; match the
+        controller's ``stamped`` setting.
+
+Subscribes:
+    /teleop_cmd (TwistStamped or Twist): only with ``mark_on_stop_key``.
 
 Services (std_srvs/Trigger):
     ~/mark_stop: add a stop at the current pose.
@@ -32,6 +45,8 @@ Example::
     ros2 service call /tour_recorder/save_tour std_srvs/srv/Trigger
 """
 
+from geometry_msgs.msg import Twist
+from geometry_msgs.msg import TwistStamped
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -44,6 +59,7 @@ from tf2_ros import TransformListener
 from proj1.occupancy_mapper import yaw_from_quaternion
 from proj1.tour import Point
 from proj1.tour import save_tour
+from proj1.tour import should_auto_mark
 from proj1.tour import should_drop_breadcrumb
 from proj1.tour import Stop
 from proj1.tour import to_start_frame
@@ -67,6 +83,11 @@ class TourRecorder(Node):
             'sample_rate_hz', 10.0).value
         self.tour_path = self.declare_parameter(
             'tour_path', '~/tours/tour.json').value
+        mark_on_stop_key = self.declare_parameter(
+            'mark_on_stop_key', True).value
+        self.min_stop_spacing = self.declare_parameter(
+            'min_stop_spacing', 0.25).value                      # m
+        self.stamped = self.declare_parameter('stamped', True).value
 
         self.tour = Tour(frame=self.fixed_frame, relative_to_start=True)
         self.start = None   # (x, y, yaw) in fixed_frame when recording began
@@ -78,10 +99,15 @@ class TourRecorder(Node):
         self.create_timer(1.0 / sample_rate, self.sample_pose)
         self.create_service(Trigger, '~/mark_stop', self.mark_stop)
         self.create_service(Trigger, '~/save_tour', self.save)
+        if mark_on_stop_key:
+            cmd_type = TwistStamped if self.stamped else Twist
+            self.create_subscription(
+                cmd_type, '/teleop_cmd', self.teleop_callback, 10)
 
         self.get_logger().info(
             f'Recording tour in {self.fixed_frame}, breadcrumb every '
-            f'{self.spacing} m. Call ~/mark_stop and ~/save_tour.')
+            f'{self.spacing} m. Call ~/mark_stop and ~/save_tour'
+            + (', or press k to mark a stop.' if mark_on_stop_key else '.'))
 
     def lookup_pose(self):
         """Return the robot's (Point, yaw) in the fixed frame, or None."""
@@ -113,12 +139,8 @@ class TourRecorder(Node):
         if should_drop_breadcrumb(last, pose[0], self.spacing):
             self.tour.breadcrumbs.append(pose[0])
 
-    def mark_stop(self, request, response):
-        """Service: add a stop at the current pose."""
-        if self.pose is None:
-            response.success = False
-            response.message = 'No pose yet: is TF being published?'
-            return response
+    def add_stop(self):
+        """Add a stop at the current pose; return its description."""
         point, yaw = self.pose
         # Always drop a breadcrumb here so the path passes exactly through
         # the stop, even if the robot moved less than the spacing.
@@ -127,12 +149,32 @@ class TourRecorder(Node):
                     x=point.x, y=point.y, yaw=yaw,
                     breadcrumb_index=len(self.tour.breadcrumbs) - 1)
         self.tour.stops.append(stop)
+        message = (f'{stop.name} at ({stop.x:.2f}, {stop.y:.2f}), '
+                   f'yaw {stop.yaw:.2f} rad')
+        self.get_logger().info(f'Marked {message}')
+        return message
+
+    def mark_stop(self, request, response):
+        """Service: add a stop at the current pose."""
+        if self.pose is None:
+            response.success = False
+            response.message = 'No pose yet: is TF being published?'
+            return response
         response.success = True
-        response.message = (
-            f'{stop.name} at ({stop.x:.2f}, {stop.y:.2f}), '
-            f'yaw {stop.yaw:.2f} rad')
-        self.get_logger().info(f'Marked {response.message}')
+        response.message = self.add_stop()
         return response
+
+    def teleop_callback(self, msg):
+        """Mark a stop when the stop key is pressed far enough from the last."""
+        if self.pose is None:
+            return
+        twist = msg.twist if self.stamped else msg
+        # Measured in the start frame, where the start is (0, 0).
+        last = (self.tour.stops[-1] if self.tour.stops
+                else Point(0.0, 0.0))
+        if should_auto_mark(twist.linear.x, twist.angular.z, last,
+                            self.pose[0], self.min_stop_spacing):
+            self.add_stop()
 
     def save(self, request, response):
         """Service: write the tour to ``tour_path``."""

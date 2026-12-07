@@ -76,6 +76,20 @@ def should_drop_breadcrumb(last, current, spacing):
     return last is None or distance(last, current) >= spacing
 
 
+def should_auto_mark(linear, angular, last_mark, current, min_spacing):
+    """
+    Return True when a keyboard command should mark a stop.
+
+    The stop key (``k`` in teleop_twist_keyboard) sends zero speed and zero
+    turn. It marks a stop only if the robot is at least ``min_spacing`` from
+    ``last_mark`` (the last stop, or the start), so repeated zero commands
+    at one spot never make duplicate stops.
+    """
+    if linear != 0.0 or angular != 0.0:
+        return False
+    return distance(last_mark, current) >= min_spacing
+
+
 def to_start_frame(x, y, yaw, start_x, start_y, start_yaw):
     """
     Return pose (x, y, yaw) as seen from the start pose.

@@ -5,7 +5,7 @@ picked. Use it for the poster (mainly Approach details, Discussion, and
 Future work) and as talking points at the poster session. Each entry ends
 with where it fits on the poster and a one-line talking point.
 
-Last updated Dec 6, 2026.
+Last updated Dec 7, 2026.
 
 ## Architecture
 
@@ -49,7 +49,7 @@ Last updated Dec 6, 2026.
 ### 4. Pure logic in plain Python, ROS nodes as thin wrappers
 
 - **Choice:** `tour.py`, `go_to_point.py` and `tour_follower.py` have no ROS
-  imports and are covered by pytest tests (18 tests). The nodes only move
+  imports and are covered by pytest tests (24 tests). The nodes only move
   data between ROS and these functions.
 - **Why:** the logic can be tested in seconds on any laptop, without a robot
   or a simulator; the code-quality rubric rewards separation of concerns.
@@ -246,12 +246,104 @@ Last updated Dec 6, 2026.
   metres ahead, then one to the left, so it works from the start mark no
   matter what odometry says."
 
+### 21. The stop key `k` marks a stop while recording (Dec 7)
+
+- **Problem:** during recording, marking a stop meant switching to another
+  terminal and typing `mark`. Slow, and awkward in a live demo.
+- **Options:** (A) a separate "mark" key; (B) the recorder treats the
+  existing stop key `k` as "mark a stop here".
+- **Choice:** B, on by default (`mark_on_stop_key`). The recorder listens to
+  `/teleop_cmd` and marks a stop on a zero command, but only if the robot is
+  at least 0.25 m (`min_stop_spacing`) from the last stop or the start. The
+  `mark` service still works.
+- **Why:** stopping at an exhibit and marking it are the same moment, so one
+  key does both. The distance rule stops duplicates: the keyboard can send
+  zero commands more than once at the same spot. Only the recorder listens,
+  so outside recording `k` just stops the robot.
+- **Tested:** distance rule with pytest (`should_auto_mark`); robot test
+  pending.
+- **Poster:** Approach details (teach phase).
+- **Talking point:** "Teaching a tour is just driving it: press stop at each
+  exhibit, and that spot becomes a stop."
+
+## Recover: people in the way and people left behind
+
+### 22. Recovery lives in the tour layer, above the reactive safety net
+
+- **Problem:** the controller's escape spins the robot about 180 degrees
+  when something is within 1 ft. A tour guide should not spin away from a
+  visitor standing in its path.
+- **Choice:** the tour follower notices a person earlier (0.5 m) and stops
+  politely. Escape, avoid and the bump halt stay in the controller,
+  unchanged, as the safety net underneath.
+- **Why:** matches the 3T split. The upper layer handles the social
+  situation (wait, go around), the reactive layer still guarantees safety
+  if the upper layer gets it wrong.
+- **Poster:** Approach details (architecture figure: three reaction
+  distances, 0.5 m tour, 1 ft controller, bump halt).
+- **Talking point:** "The tour layer stops for people at half a metre; the
+  reflexes underneath only fire if someone gets within a foot."
+
+### 23. Blocked path: wait, then go around
+
+- **Options:** wait only; wait, then give up (end the tour); wait, then go
+  around.
+- **Choice:** stop at 0.5 m (`block_distance`). Resume once the way has
+  been clear for 1 s (`clear_time`), so a person shifting their weight does
+  not make the robot lurch. Still blocked after 10 s (`detour_after`):
+  drive around, aiming 0.6 m (`detour_offset`) to the side with more room,
+  beside the breadcrumb about 1 m further along the path, then rejoin. At
+  most 2 detours per leg (`max_detours`), then keep waiting.
+- **Why:** a person who does not move should not stall the tour, and the
+  side choice uses the lidar's left and right distances. The skip-ahead
+  rule (decision 14) already handles rejoining the path.
+- **Design change:** the first plan was to let the controller's avoid
+  behavior steer around. It cannot: avoid only reacts within 1 ft, and the
+  demo launches with `forward_speed:=0.0`. So the follower drives the detour
+  itself with the same go-to-point steering.
+- **Bug found in testing:** at the moment a detour starts, the person is
+  still 0.4 m ahead, so the detour immediately counted as blocked again.
+  Fix: during a detour only 0.3 m counts as blocked
+  (`detour_block_distance`). A unit test covers it.
+- **Poster:** Approach details (state diagram gains BLOCKED and DETOUR);
+  Results (failure-case tests); Discussion.
+- **Talking point:** "If someone stands in the way, the robot waits ten
+  seconds, then politely goes around on the side with more room."
+
+### 24. Simple lidar sectors, not a leg detector
+
+- **Options:** an existing people detector (a ROS 2 port of the ROS 1
+  `leg_detector` exists, for ROS 2 Foxy); or the closest lidar return in
+  four sectors around the robot (front, left, right, rear).
+- **Choice:** sectors (`perception.py`, unit tested): front within 20
+  degrees, sides 30 to 90 degrees, rear within 30 degrees of straight back.
+  Beam angles are rotated by the lidar's mounting angle from TF. A
+  `blanked` list ignores angles the robot's own parts block (for example
+  the sensor tower posts), measured on the robot.
+- **Why:** the leg detector targets an older ROS 2 release and an old
+  OpenCV, which is risky to port this week, and the software rubric scores
+  lower when performance comes from existing software. Sectors are enough
+  to answer "is something in front" and "is someone behind".
+- **Limitation:** a wall or chair behind the robot looks like a person.
+  Detecting legs is future work.
+- **Poster:** Approach details; Related work (leg detection); Future work.
+
+### 25. Party lost: stop and wait now, backtrack last
+
+- **Choice:** checked only while driving between stops. If nobody is
+  behind for about 3 s, stop and wait (chime "please follow"); resume when
+  someone is back. Backtracking along the breadcrumbs to find the group is
+  wanted, but built last, after everything else works.
+- **Why:** at a stop the group gathers around the robot, not behind it, so
+  checking there would cause false alarms. Waiting is simple and safe;
+  backtracking adds risk during demo week.
+- **Status:** design agreed Dec 7, not yet built.
+- **Poster:** Approach details; Future work (backtracking, if not done).
+
 ## Project 2 lessons that shaped the design
 
 - Teleop must be remapped to `/teleop_cmd`; without it the controller
   overwrites the keyboard on `/cmd_vel` (led to decision 1).
-- The Create 3 turns its bump reflexes back on after every reboot; the
-  launch file disables them.
 - Odometry over Wi-Fi needs best-effort ("sensor data") QoS.
 - A lost "bumper released" message could halt the robot forever, so halt
   times out when hazard messages stop (same idea as decision 2).

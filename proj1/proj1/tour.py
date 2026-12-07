@@ -107,6 +107,19 @@ def to_start_frame(x, y, yaw, start_x, start_y, start_yaw):
             math.atan2(math.sin(rel_yaw), math.cos(rel_yaw)))
 
 
+def from_start_frame(x, y, start_x, start_y, start_yaw):
+    """
+    Return a point given relative to the start pose in the odom frame.
+
+    The reverse of ``to_start_frame`` for positions: ``x`` is metres ahead
+    of the start pose and ``y`` metres to its left. Used to draw a tour on
+    the map.
+    """
+    c = math.cos(start_yaw)
+    s = math.sin(start_yaw)
+    return (start_x + c * x - s * y, start_y + s * x + c * y)
+
+
 def tour_to_dict(tour):
     """Convert a Tour to plain dicts and lists for JSON."""
     return asdict(tour)

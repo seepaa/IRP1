@@ -34,6 +34,9 @@ Parameters:
 Subscribes:
     /teleop_cmd (TwistStamped or Twist): only with ``mark_on_stop_key``.
 
+Publishes (once a second, for RViz; see ``proj1.tour_markers``):
+    /tour/path, /tour/stops: the route recorded so far, in the odom frame.
+
 Services (std_srvs/Trigger):
     ~/mark_stop: add a stop at the current pose.
     ~/save_tour: write the tour file; the reply message gives the path.
@@ -57,6 +60,7 @@ from tf2_ros import TransformException
 from tf2_ros import TransformListener
 
 from proj1.occupancy_mapper import yaw_from_quaternion
+from proj1.tour import from_start_frame
 from proj1.tour import Point
 from proj1.tour import save_tour
 from proj1.tour import should_auto_mark
@@ -64,6 +68,7 @@ from proj1.tour import should_drop_breadcrumb
 from proj1.tour import Stop
 from proj1.tour import to_start_frame
 from proj1.tour import Tour
+from proj1.tour_markers import TourDrawer
 
 
 class TourRecorder(Node):
@@ -97,6 +102,8 @@ class TourRecorder(Node):
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
         self.create_timer(1.0 / sample_rate, self.sample_pose)
+        self.drawer = TourDrawer(self)
+        self.create_timer(1.0, self.draw)
         self.create_service(Trigger, '~/mark_stop', self.mark_stop)
         self.create_service(Trigger, '~/save_tour', self.save)
         if mark_on_stop_key:
@@ -119,6 +126,17 @@ class TourRecorder(Node):
         t = tf.transform
         return (Point(t.translation.x, t.translation.y),
                 yaw_from_quaternion(t.rotation))
+
+    def draw(self):
+        """Timer: draw the route recorded so far in RViz."""
+        if self.start is None:
+            return
+        sx, sy, syaw = self.start
+        points = [from_start_frame(p.x, p.y, sx, sy, syaw)
+                  for p in self.tour.breadcrumbs]
+        stops = [(s.name, *from_start_frame(s.x, s.y, sx, sy, syaw))
+                 for s in self.tour.stops]
+        self.drawer.publish(self.fixed_frame, points, stops)
 
     def sample_pose(self):
         """Timer: update the pose and drop a breadcrumb when far enough."""

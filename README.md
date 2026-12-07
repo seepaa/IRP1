@@ -32,14 +32,15 @@ Gazebo is involved.
 |---|---|---|
 | 0 | Desktop | Download and build the code (once) |
 | 1 | Robot (SSH) | Lidar driver, undock |
-| 2 | Desktop | Launch the controller and mapper |
+| 2 | Desktop | Launch the controller, mapper and RViz |
 | 3 | Desktop | Keyboard control |
 | 4 | Desktop | Record a tour, then run it |
 | 5 | Desktop | Save the tour (and other service calls) |
+| 6 | Desktop | RViz on its own, only if it was closed (optional) |
 
 ## Quick start: all five terminals (copy and paste)
 
-These blocks are filled in for `leatherback` (robot 6, `10.194.16.40`). For
+These blocks are filled in for `galapagos` (robot 4, `10.194.16.39`). For
 another robot, run `robot-setup.sh` and use the domain number and
 `ROS_DISCOVERY_SERVER` line it prints instead (the number of `;` before the
 IP equals the robot number). Paste each block into its own new terminal, in
@@ -48,7 +49,7 @@ order. The sections after this one explain every step.
 **Terminal 1, robot (SSH, password `student`):**
 
 ```bash
-ssh student@leatherback.cs.nor.ou.edu
+ssh student@galapagos.cs.nor.ou.edu
 ```
 
 ```bash
@@ -62,29 +63,35 @@ If it shows `Publisher count: 0`, start the lidar driver and leave it running
 ros2 launch turtlebot4_bringup rplidar.launch.py
 ```
 
-**Terminal 2, controller and mapper** (the only terminal that restarts the
-daemon; `forward_speed:=0.0` keeps the robot still between key presses, which
-recording and demos need):
+**Terminal 2, controller, mapper and RViz** (the only terminal that restarts
+the daemon; `forward_speed:=0.0` keeps the robot still between key presses,
+which recording and demos need; `rviz:=true` opens RViz with the map, robot
+and tour). Start it with the robot near the start of the tour: the map is
+centred on where the robot is when the launch starts.
 
 ```bash
 unset ROS_LOCALHOST_ONLY
-export ROS_DOMAIN_ID=6
-export ROS_DISCOVERY_SERVER=";;;;;;10.194.16.40:11811;"
+export ROS_DOMAIN_ID=4
+export ROS_DISCOVERY_SERVER=";;;;10.194.16.39:11811;"
 export ROS_SUPER_CLIENT=True
 ros2 daemon stop; ros2 daemon start
 source /opt/ros/jazzy/setup.bash
 source ~/ros2_ws/install/setup.bash
-ros2 launch proj1 robot.launch.py forward_speed:=0.0
+ros2 launch proj1 robot.launch.py forward_speed:=0.0 rviz:=true
 ```
 
-Wait for `Behavior: forward`.
+Wait for `Behavior: forward`. The RViz window opens on its own. It shows the
+map building up, the lidar points (red), the robot and its trail (green
+arrows), and the tour: the route as a blue line and the stops as orange
+dots with their names. The route appears while recording (it grows as you
+drive) and while a tour runs.
 
 **Terminal 3, keyboard:**
 
 ```bash
 unset ROS_LOCALHOST_ONLY
-export ROS_DOMAIN_ID=6
-export ROS_DISCOVERY_SERVER=";;;;;;10.194.16.40:11811;"
+export ROS_DOMAIN_ID=4
+export ROS_DISCOVERY_SERVER=";;;;10.194.16.39:11811;"
 export ROS_SUPER_CLIENT=True
 source /opt/ros/jazzy/setup.bash
 source ~/ros2_ws/install/setup.bash
@@ -96,8 +103,8 @@ tape mark with Terminal 3 and press `k` first, then:
 
 ```bash
 unset ROS_LOCALHOST_ONLY
-export ROS_DOMAIN_ID=6
-export ROS_DISCOVERY_SERVER=";;;;;;10.194.16.40:11811;"
+export ROS_DOMAIN_ID=4
+export ROS_DISCOVERY_SERVER=";;;;10.194.16.39:11811;"
 export ROS_SUPER_CLIENT=True
 source /opt/ros/jazzy/setup.bash
 source ~/ros2_ws/install/setup.bash
@@ -116,8 +123,8 @@ ros2 run proj1 tour_runner
 
 ```bash
 unset ROS_LOCALHOST_ONLY
-export ROS_DOMAIN_ID=6
-export ROS_DISCOVERY_SERVER=";;;;;;10.194.16.40:11811;"
+export ROS_DOMAIN_ID=4
+export ROS_DISCOVERY_SERVER=";;;;10.194.16.39:11811;"
 export ROS_SUPER_CLIENT=True
 source /opt/ros/jazzy/setup.bash
 source ~/ros2_ws/install/setup.bash
@@ -127,6 +134,21 @@ alias save='ros2 service call /tour_recorder/save_tour std_srvs/srv/Trigger'
 
 Type `save` when the route is done (and `mark` if `k` ever fails to mark a
 stop).
+
+**Terminal 6, RViz on its own (only if you closed the RViz window, or
+launched Terminal 2 without `rviz:=true`; it can be opened and closed any
+time without touching the robot):**
+
+```bash
+unset ROS_LOCALHOST_ONLY
+export ROS_DOMAIN_ID=4
+export ROS_DISCOVERY_SERVER=";;;;10.194.16.39:11811;"
+export ROS_SUPER_CLIENT=True
+source /opt/ros/jazzy/setup.bash
+source ~/ros2_ws/install/setup.bash
+rviz2 -d ~/ros2_ws/install/proj1/share/proj1/rviz/tour.rviz
+```
+
 
 > **Watch for the handout typo.** The OU handout prints
 > `export ROS_DISCOVERY_SERVER:"..."` with a colon. It must be `=`. With the
@@ -257,7 +279,8 @@ ros2 launch proj1 robot.launch.py halt_on_cliff:=false
 
 All options: `forward_speed:=0.1` (m/s), `turn_speed:=0.5` (rad/s),
 `mapper:=false` (skip the mapper; it is on by default), `halt_on_cliff:=false`,
-`start_lidar:=false`, `disable_reflexes:=false`, `stamped:=false`.
+`start_lidar:=false`, `disable_reflexes:=false`, `stamped:=false`,
+`rviz:=true` (open RViz with the map, robot and tour).
 
 Do **not** use the simulation's `ROS_LOCALHOST_ONLY=0` / `ROS_DOMAIN_ID=42`
 exports here: they put the terminal on a different network than the robot.
@@ -295,7 +318,7 @@ about 0.1 m/s and 0.2 rad/s.
 ## Terminal 4: record a tour (desktop)
 
 For recording and demos, launch Terminal 2 with
-`ros2 launch proj1 robot.launch.py forward_speed:=0.0`. The robot then stays
+`ros2 launch proj1 robot.launch.py forward_speed:=0.0 rviz:=true`. The robot then stays
 still between key presses instead of wandering off. The tour runner sends its
 own speeds, so this setting does not slow the tour.
 
@@ -498,9 +521,10 @@ tone (no waveform or filter). To turn the chimes off: `-p chimes:=false`.
    briefly on its own, then the controller's `halt` takes over. Tours still
    finish. Known issue, not fixed.
 10. **Mapper warns `Robot odom pose (...) is outside the map grid`**: the
-    map is 20 m x 20 m around the odom origin, and odometry is not reset
-    between sessions, so the robot can be more than 10 m from that origin.
-    The map stops updating; tours are not affected.
+    map is 20 m x 20 m, centred on where the robot was when the launch
+    started. The robot has driven more than 10 m from there. Restart the
+    launch with the robot near the tour to centre the map again; tours are
+    not affected.
 11. **Tour runner drives the wrong way or the tour comes out rotated**: the
     robot was not on the tape mark or not facing the same way as when
     recording. Ctrl+C, line it up, run again. A tour recorded before the

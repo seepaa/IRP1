@@ -10,15 +10,18 @@ already publish /scan, /odom, /hazard_detection and /tf and accept
 * starts the lidar motor (and stops it again on Ctrl+C),
 * turns off the Create 3's built-in bump reflexes,
 * runs the reactive controller with speeds suited to the lab, and
-* runs the occupancy mapper (on by default; ``mapper:=false`` turns it off).
+* runs the occupancy mapper (on by default; ``mapper:=false`` turns it off),
+* opens RViz with the map, lidar, robot and tour (``rviz:=true``).
 
 Tuning is done through launch arguments, e.g.::
 
     ros2 launch proj1 robot.launch.py forward_speed:=0.08 turn_speed:=0.4
 """
 
+import os
 import subprocess
 
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.actions import ExecuteProcess
@@ -94,7 +97,20 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'mapper', default_value='true', choices=['true', 'false'],
             description='Run the occupancy-grid mapper (/map); required for Project 2'),
+        DeclareLaunchArgument(
+            'rviz', default_value='false', choices=['true', 'false'],
+            description='Open RViz with the map, lidar, robot and tour'),
     ]
+
+    rviz = Node(
+        package='rviz2',
+        executable='rviz2',
+        name='rviz2',
+        arguments=['-d', os.path.join(
+            get_package_share_directory('proj1'), 'rviz', 'tour.rviz')],
+        condition=IfCondition(LaunchConfiguration('rviz')),
+        output='log',
+    )
 
     # Blocks until the robot's /start_motor service is discovered.
     start_lidar = ExecuteProcess(
@@ -155,4 +171,5 @@ def generate_launch_description():
     ld.add_action(disable_reflexes)
     ld.add_action(controller)
     ld.add_action(mapper)
+    ld.add_action(rviz)
     return ld

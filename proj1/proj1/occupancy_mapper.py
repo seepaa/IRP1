@@ -56,6 +56,12 @@ class OccupancyMapper(Node):
         size_y = self.declare_parameter('size_y', 20.0).value     # m
         self.origin_x = self.declare_parameter('origin_x', -10.0).value
         self.origin_y = self.declare_parameter('origin_y', -10.0).value
+        # The real robot's odometry is not reset between runs, so it can
+        # start far from odom (0, 0). Centre the grid on the first pose
+        # instead of using origin_x/origin_y.
+        self.center_on_start = self.declare_parameter(
+            'center_on_start', True).value
+        self.half_size = (size_x / 2.0, size_y / 2.0)
         publish_rate = self.declare_parameter('publish_rate_hz', 1.0).value
 
         self.width = int(round(size_x / self.resolution))
@@ -88,6 +94,12 @@ class OccupancyMapper(Node):
         """Store the latest robot pose; the map uses odom's frame."""
         self.map_frame = msg.header.frame_id or 'odom'
         p = msg.pose.pose
+        if self.center_on_start and self.robot_pose is None:
+            self.origin_x = p.position.x - self.half_size[0]
+            self.origin_y = p.position.y - self.half_size[1]
+            self.get_logger().info(
+                f'Map centred on the start pose ({p.position.x:.1f}, '
+                f'{p.position.y:.1f})')
         self.robot_pose = (
             p.position.x, p.position.y, yaw_from_quaternion(p.orientation))
 

@@ -4,6 +4,7 @@ import math
 
 import pytest
 
+from proj1.tour import from_start_frame
 from proj1.tour import load_tour
 from proj1.tour import Point
 from proj1.tour import save_tour
@@ -67,6 +68,14 @@ def test_start_frame_same_tour_from_two_starts():
             (ahead, left))
         assert to_start_frame(xb, yb, 0.0, *b)[:2] == pytest.approx(
             (ahead, left))
+
+
+def test_from_start_frame_undoes_to_start_frame():
+    """A point converted to the start frame and back lands where it was."""
+    start = (-6.0, 4.0, math.radians(80))
+    for x, y in [(0.0, 0.0), (-4.2, 6.1), (-7.5, 2.0)]:
+        ahead, left, _ = to_start_frame(x, y, 0.0, *start)
+        assert from_start_frame(ahead, left, *start) == pytest.approx((x, y))
 
 
 def test_old_tour_files_load_as_odom():

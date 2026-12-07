@@ -86,6 +86,8 @@ Subscribes:
 Publishes:
     /nav_cmd (geometry_msgs/Twist): suggested motion for the controller.
     /cmd_audio (irobot_create_msgs/AudioNoteVector): chimes.
+    /tour/path, /tour/stops: the tour being run, in the odom frame, for
+        RViz (see ``proj1.tour_markers``), once a second from the start.
 
 Example::
 
@@ -122,11 +124,13 @@ from proj1.perception import group_distance
 from proj1.perception import SectorConfig
 from proj1.perception import summarize_scan
 from proj1.reactive_node import lookup_sensor_transform
+from proj1.tour import from_start_frame
 from proj1.tour import load_tour
 from proj1.tour import to_start_frame
 from proj1.tour_follower import FollowerConfig
 from proj1.tour_follower import TourEvent
 from proj1.tour_follower import TourFollower
+from proj1.tour_markers import TourDrawer
 
 RESULTS_HEADER = ['time', 'stop', 'recorded_x', 'recorded_y',
                   'reached_x', 'reached_y', 'error_m']
@@ -236,6 +240,7 @@ class TourRunner(Node):
         self.follower = TourFollower(tour, config)
         self.start_time = None
         self.stops = tour.stops
+        self.crumbs = tour.breadcrumbs
 
         # Latest scan summary and when it arrived (None until a scan).
         self.scan = None
@@ -253,6 +258,8 @@ class TourRunner(Node):
                 LaserScan, '/scan', self.scan_callback,
                 qos_profile_sensor_data)
         self.create_timer(1.0 / rate, self.control_loop)
+        self.drawer = TourDrawer(self)
+        self.create_timer(1.0, self.draw)
 
         self.get_logger().info(
             f'Loaded {tour_path}: {len(tour.breadcrumbs)} breadcrumbs, '
@@ -260,6 +267,21 @@ class TourRunner(Node):
             f'blocked-path recovery '
             f'{"on" if self.recover_blocked else "off"}, party check '
             f'{"on" if self.party_check else "off"}')
+
+    def draw(self):
+        """Timer: draw the tour on the map in RViz, once the start is known."""
+        if self.start is None:
+            return
+
+        def to_odom(x, y):
+            if not self.relative_to_start:
+                return (x, y)
+            return from_start_frame(
+                x, y, self.start.x, self.start.y, self.start.yaw)
+
+        points = [to_odom(p.x, p.y) for p in self.crumbs]
+        stops = [(s.name, *to_odom(s.x, s.y)) for s in self.stops]
+        self.drawer.publish(self.fixed_frame, points, stops)
 
     def lookup_pose(self):
         """Return the robot's Pose2D in the tour frame, or None."""

@@ -12,6 +12,11 @@ The lidar on a TurtleBot 4 is mounted rotated, so every beam angle is
 shifted by ``yaw_offset`` (from TF) before it is sorted into a sector.
 Angles in ``blanked`` are ignored, for parts of the robot (such as the
 sensor tower posts) that the lidar always sees.
+
+``group_distance`` is the party check: the closest lidar return that lies on
+the path the robot just drove (within ``corridor`` of it). That path was
+free when the robot drove through it, so tables and chairs beside it are
+never counted; anything on it now is someone following.
 """
 
 from dataclasses import dataclass
@@ -79,3 +84,45 @@ def summarize_scan(ranges, angle_min, angle_increment, range_min,
         elif a >= math.pi - config.rear_half_angle:
             summary.rear = min(summary.rear, r)
     return summary
+
+
+def distance_to_segment(px, py, a, b):
+    """Return the distance from point (px, py) to the segment a-b."""
+    dx = b.x - a.x
+    dy = b.y - a.y
+    length_sq = dx * dx + dy * dy
+    if length_sq == 0.0:
+        return math.hypot(px - a.x, py - a.y)
+    t = ((px - a.x) * dx + (py - a.y) * dy) / length_sq
+    t = max(0.0, min(1.0, t))
+    return math.hypot(px - (a.x + t * dx), py - (a.y + t * dy))
+
+
+def group_distance(ranges, angle_min, angle_increment, range_min,
+                   range_max, yaw_offset, pose, path, corridor,
+                   max_distance, blanked=()):
+    """
+    Return the range (m) of the closest return on ``path``, or ``inf``.
+
+    ``pose`` is the robot's pose and ``path`` the points it just drove
+    through (newest first), both in the tour frame. A return counts only if
+    it is behind the robot (more than 90 degrees from straight ahead),
+    within ``max_distance`` of it, and within ``corridor`` of the path, so
+    furniture beside the path and people in front are ignored.
+    """
+    closest = math.inf
+    if len(path) < 2:
+        return closest
+    for i, r in enumerate(ranges):
+        if not (range_min < r < range_max) or r > max_distance:
+            continue
+        angle = wrap(angle_min + i * angle_increment + yaw_offset)
+        if abs(angle) < math.pi / 2 or is_blanked(angle, blanked):
+            continue
+        # The return's position in the tour frame.
+        px = pose.x + r * math.cos(pose.yaw + angle)
+        py = pose.y + r * math.sin(pose.yaw + angle)
+        if any(distance_to_segment(px, py, a, b) <= corridor
+               for a, b in zip(path, path[1:])):
+            closest = min(closest, r)
+    return closest

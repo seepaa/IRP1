@@ -30,6 +30,15 @@ failure table. If no scan has arrived for ``scan_timeout`` seconds the
 follower gets no scan and keeps driving; the controller's escape and avoid
 stay as the safety net underneath.
 
+Party check (``party_check``, on by default): once the robot has driven
+``party_distance`` into a leg, each cycle looks for a lidar return on the
+path just driven (within ``party_corridor`` of it) and within
+``party_distance`` behind. Furniture and other robots beside the path are
+not counted. If nobody is there for ``party_absent_after`` seconds while
+driving between stops, the robot stops and waits; after
+``party_give_up_after`` seconds it carries on. These events go to the same
+events CSV.
+
 Parameters:
     tour_path (str, '~/tours/tour.json'): tour file to run.
     results_path (str, '~/tours/results.csv'): stop accuracy log.
@@ -61,9 +70,16 @@ Parameters:
         robot frame to ignore, e.g. ``[170.0, 175.0, -175.0, -170.0]``.
     log_sectors (bool, False): log the sector distances every 2 s, for
         checking the lidar on the robot.
+    party_check (bool, True): wait when nobody follows.
+    party_distance (float, 1.5): m, how far behind someone may be.
+    party_corridor (float, 0.4): m each side of the path that counts.
+    party_absent_after (float, 3.0): s nobody behind before waiting.
+    party_resume_after (float, 1.0): s someone must be back to resume.
+    party_give_up_after (float, 20.0): s waiting before carrying on.
 
 Subscribes:
-    /scan (sensor_msgs/LaserScan): only with ``recover_blocked``.
+    /scan (sensor_msgs/LaserScan): with ``recover_blocked`` or
+        ``party_check``.
 
 Publishes:
     /nav_cmd (geometry_msgs/Twist): suggested motion for the controller.
@@ -94,6 +110,7 @@ from tf2_ros import TransformListener
 from proj1.go_to_point import GoToPointConfig
 from proj1.go_to_point import Pose2D
 from proj1.occupancy_mapper import yaw_from_quaternion
+from proj1.perception import group_distance
 from proj1.perception import SectorConfig
 from proj1.perception import summarize_scan
 from proj1.reactive_node import lookup_sensor_transform
@@ -106,7 +123,9 @@ from proj1.tour_follower import TourFollower
 RESULTS_HEADER = ['time', 'stop', 'recorded_x', 'recorded_y',
                   'reached_x', 'reached_y', 'error_m']
 EVENTS_HEADER = ['time', 'event', 'next_stop', 'front_m', 'x', 'y']
-RECOVERY_EVENTS = (TourEvent.BLOCKED, TourEvent.DETOUR, TourEvent.RESUMED)
+RECOVERY_EVENTS = (TourEvent.BLOCKED, TourEvent.DETOUR, TourEvent.RESUMED,
+                   TourEvent.WAITING_FOR_GROUP, TourEvent.GROUP_CAUGHT_UP,
+                   TourEvent.GROUP_LOST)
 
 
 def append_row(path, header, row):
@@ -154,6 +173,12 @@ class TourRunner(Node):
             max_detours=self.declare_parameter('max_detours', 2).value,
             detour_block_distance=self.declare_parameter(
                 'detour_block_distance', 0.3).value,
+            party_absent_after=self.declare_parameter(
+                'party_absent_after', 3.0).value,
+            party_resume_after=self.declare_parameter(
+                'party_resume_after', 1.0).value,
+            party_give_up_after=self.declare_parameter(
+                'party_give_up_after', 20.0).value,
             steering=GoToPointConfig(
                 max_speed=self.declare_parameter('max_speed', 0.1).value,
                 max_turn=self.declare_parameter('max_turn', 0.5).value,
@@ -164,6 +189,11 @@ class TourRunner(Node):
 
         self.recover_blocked = self.declare_parameter(
             'recover_blocked', True).value
+        self.party_check = self.declare_parameter('party_check', True).value
+        self.party_distance = self.declare_parameter(
+            'party_distance', 1.5).value                         # m
+        self.party_corridor = self.declare_parameter(
+            'party_corridor', 0.4).value                         # m
         self.events_path = os.path.expanduser(self.declare_parameter(
             'events_path', '~/tours/events.csv').value)
         self.scan_timeout = self.declare_parameter(
@@ -201,12 +231,13 @@ class TourRunner(Node):
         # Latest scan summary and when it arrived (None until a scan).
         self.scan = None
         self.scan_time = None
+        self.raw_scan = None    # latest LaserScan, for the party check
         self.lidar_yaw = None   # lidar mounting angle from TF, cached
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.nav_pub = self.create_publisher(Twist, '/nav_cmd', 10)
-        if self.recover_blocked:
+        if self.recover_blocked or self.party_check:
             self.create_subscription(
                 LaserScan, '/scan', self.scan_callback,
                 qos_profile_sensor_data)
@@ -216,7 +247,8 @@ class TourRunner(Node):
             f'Loaded {tour_path}: {len(tour.breadcrumbs)} breadcrumbs, '
             f'{len(tour.stops)} stops, frame {self.fixed_frame}; '
             f'blocked-path recovery '
-            f'{"on" if self.recover_blocked else "off"}')
+            f'{"on" if self.recover_blocked else "off"}, party check '
+            f'{"on" if self.party_check else "off"}')
 
     def lookup_pose(self):
         """Return the robot's Pose2D in the tour frame, or None."""
@@ -243,6 +275,7 @@ class TourRunner(Node):
         self.scan = summarize_scan(
             msg.ranges, msg.angle_min, msg.angle_increment,
             msg.range_min, msg.range_max, self.lidar_yaw, self.sectors)
+        self.raw_scan = msg
         self.scan_time = self.now_seconds()
         if self.log_sectors:
             s = self.scan
@@ -256,6 +289,19 @@ class TourRunner(Node):
         if self.scan is None or now - self.scan_time > self.scan_timeout:
             return None
         return self.scan
+
+    def group_behind(self, pose, scan):
+        """Distance to someone on the path behind, inf, or None (unknown)."""
+        if not self.party_check or scan is None:
+            return None
+        path = self.follower.path_behind(pose, self.party_distance)
+        if path is None:
+            return None
+        msg = self.raw_scan
+        return group_distance(
+            msg.ranges, msg.angle_min, msg.angle_increment, msg.range_min,
+            msg.range_max, self.lidar_yaw, pose, path, self.party_corridor,
+            self.party_distance, self.sectors.blanked)
 
     def now_seconds(self):
         """Return the node clock's time in seconds."""
@@ -283,12 +329,18 @@ class TourRunner(Node):
                 pose.x, pose.y, pose.yaw,
                 self.start.x, self.start.y, self.start.yaw))
 
-        scan = self.fresh_scan(now) if self.recover_blocked else None
-        if self.recover_blocked and scan is None:
+        fresh = self.fresh_scan(now)
+        if (self.recover_blocked or self.party_check) and fresh is None:
             self.get_logger().warn(
-                'No recent /scan; blocked-path check paused',
+                'No recent /scan; blocked-path and party checks paused',
                 throttle_duration_sec=5.0)
-        step = self.follower.step(pose, now, scan)
+        scan = fresh if self.recover_blocked else None
+        group = self.group_behind(pose, fresh)
+        if self.log_sectors and group is not None:
+            self.get_logger().info(
+                f'Group behind on path (m): {group:.2f}',
+                throttle_duration_sec=2.0)
+        step = self.follower.step(pose, now, scan, group)
         if step.event is TourEvent.ARRIVED_AT_STOP:
             self.record_stop(step.stop, pose)
         elif step.event is TourEvent.TOUR_DONE:
@@ -333,6 +385,15 @@ class TourRunner(Node):
                 f' s; detour {self.follower.detours_used} of '
                 f'{self.follower.config.max_detours}'),
             TourEvent.RESUMED: 'Way clear; resuming the tour',
+            TourEvent.WAITING_FOR_GROUP: (
+                'Nobody following for '
+                f'{self.follower.config.party_absent_after:.0f} s; '
+                'waiting for the group'),
+            TourEvent.GROUP_CAUGHT_UP: 'Group caught up; continuing',
+            TourEvent.GROUP_LOST: (
+                'Nobody came back after '
+                f'{self.follower.config.party_give_up_after:.0f} s; '
+                'continuing without waiting until the next stop'),
         }
         self.get_logger().info(messages[event])
         try:

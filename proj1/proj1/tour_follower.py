@@ -20,7 +20,19 @@ The follower is a small state machine:
   most ``max_detours`` per leg (reset at each stop); after that, keep
   waiting. During a detour only ``detour_block_distance`` counts as
   blocked, because the robot is passing the person on purpose.
+* WAITING: nobody has been on the path behind for ``party_absent_after``
+  seconds while driving between stops. Stop until someone has been back on
+  the path for ``party_resume_after`` seconds (so a person lingering at the
+  edge of the range does not make the robot stop and go), or give up after
+  ``party_give_up_after`` seconds and carry on without checking again until
+  the next stop.
 * DONE: passed the last breadcrumb.
+
+The party check needs ``group``, the distance to the closest person on the
+path behind (see ``proj1.perception.group_distance`` and ``path_behind``):
+a finite number means someone is following, ``inf`` means nobody, and None
+means unknown (no scan, or not yet far enough into the tour), which never
+makes the robot wait.
 
 The blocked check needs a ``ScanSummary`` (see ``proj1.perception``); with
 no scan, the follower behaves as if the way is always clear. The tour
@@ -54,6 +66,7 @@ class FollowState(Enum):
     PAUSED = 'paused'
     BLOCKED = 'blocked'
     DETOUR = 'detour'
+    WAITING = 'waiting'
     DONE = 'done'
 
 
@@ -66,6 +79,9 @@ class TourEvent(Enum):
     BLOCKED = 'blocked'          # stopped for something in the way
     DETOUR = 'detour'            # gave up waiting, driving around
     RESUMED = 'resumed'          # way clear again, back on the path
+    WAITING_FOR_GROUP = 'waiting_for_group'  # nobody following, stopped
+    GROUP_CAUGHT_UP = 'group_caught_up'      # someone back, driving on
+    GROUP_LOST = 'group_lost'                # gave up waiting, driving on
 
 
 @dataclass
@@ -85,6 +101,9 @@ class FollowerConfig:
     # While driving around, the person is still close by on purpose, so
     # only something much closer counts as blocked.
     detour_block_distance: float = 0.3   # m
+    party_absent_after: float = 3.0      # s nobody behind before waiting
+    party_resume_after: float = 1.0      # s someone back before resuming
+    party_give_up_after: float = 20.0    # s waiting before carrying on
     steering: GoToPointConfig = field(default_factory=GoToPointConfig)
 
 
@@ -119,25 +138,38 @@ class TourFollower:
         self.clear_since = None
         self.detour_target = None
         self.detours_used = 0
+        self.group_seen = None      # last time someone was following
+        self.waiting_since = None
+        self.back_since = None      # while waiting: someone back since
+        self.party_given_up = False  # gave up on this leg; reset at a stop
         self.state = (FollowState.FOLLOWING if self.crumbs
                       else FollowState.DONE)
 
-    def step(self, pose, now, scan=None):
+    def step(self, pose, now, scan=None, group=None):
         """
         Return the FollowStep for the robot at ``pose`` at time ``now``.
 
         ``scan`` is an optional ScanSummary in the robot frame. Without it
-        the blocked check is skipped.
+        the blocked check is skipped. ``group`` is the distance to the
+        closest person on the path behind (``inf`` for nobody, None for
+        unknown); None skips the party check.
         """
         if self.state is FollowState.DONE:
             return FollowStep(STOPPED)
         if self.state is FollowState.PAUSED:
+            # The group gathers at a stop; only count absence while driving.
+            self.group_seen = now
             if now < self.pause_end:
                 return FollowStep(STOPPED)
             # Pause over: leave the stop's breadcrumb and carry on.
             self.state = FollowState.FOLLOWING
             if not self._advance():
                 return FollowStep(STOPPED, TourEvent.TOUR_DONE)
+        if self.state is FollowState.WAITING:
+            return self._wait_for_group(pose, now, group)
+        if self.state is not FollowState.FOLLOWING:
+            # Blocked or detouring: the group may bunch up or spread out.
+            self.group_seen = now
         limit = (self.config.detour_block_distance
                  if self.state is FollowState.DETOUR
                  else self.config.block_distance)
@@ -148,7 +180,59 @@ class TourFollower:
             return self._start_blocked(now)
         if self.state is FollowState.DETOUR:
             return self._drive_detour(pose, now)
+        if self._group_left_behind(now, group):
+            self.state = FollowState.WAITING
+            self.waiting_since = now
+            self.back_since = None
+            return FollowStep(STOPPED, TourEvent.WAITING_FOR_GROUP)
         return self._follow(pose, now)
+
+    def path_behind(self, pose, length):
+        """
+        Return the path just driven, newest first, or None if too short.
+
+        The path starts at the robot and runs back through the breadcrumbs
+        already passed until it is at least ``length`` metres long. Before
+        the robot has driven that far there is nothing to check against.
+        """
+        path = [Point(pose.x, pose.y)]
+        total = 0.0
+        for i in range(self.index - 1, -1, -1):
+            total += _distance(path[-1], self.crumbs[i])
+            path.append(self.crumbs[i])
+            if total >= length:
+                return path
+        return None
+
+    def _group_left_behind(self, now, group):
+        """Return True once nobody has followed for party_absent_after s."""
+        if group is None or math.isfinite(group) or self.group_seen is None:
+            self.group_seen = now
+            return False
+        if self.party_given_up:
+            return False
+        return now - self.group_seen >= self.config.party_absent_after
+
+    def _wait_for_group(self, pose, now, group):
+        """Stay stopped until someone is steadily back, or give up."""
+        if group is None or math.isfinite(group):
+            if self.back_since is None:
+                self.back_since = now
+            if now - self.back_since < self.config.party_resume_after:
+                return FollowStep(STOPPED)
+            event = TourEvent.GROUP_CAUGHT_UP
+        elif now - self.waiting_since >= self.config.party_give_up_after:
+            event = TourEvent.GROUP_LOST
+            self.party_given_up = True
+        else:
+            self.back_since = None   # a brief reading does not count
+            return FollowStep(STOPPED)
+        self.state = FollowState.FOLLOWING
+        self.group_seen = now
+        step = self._follow(pose, now)
+        if step.event is TourEvent.NONE:
+            step.event = event
+        return step
 
     def _start_blocked(self, now):
         """Stop for something in the way."""
@@ -228,6 +312,7 @@ class TourFollower:
                 self.state = FollowState.PAUSED
                 self.pause_end = now + self.config.pause_duration
                 self.detours_used = 0
+                self.party_given_up = False
                 return FollowStep(STOPPED, TourEvent.ARRIVED_AT_STOP, stop)
             if not self._advance():
                 return FollowStep(STOPPED, TourEvent.TOUR_DONE)

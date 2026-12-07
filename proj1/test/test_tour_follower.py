@@ -217,3 +217,100 @@ def test_detour_stops_if_someone_steps_right_in_front():
     step = follower.step(at(0.0), 10.1, scan(front=0.25))
     assert follower.state is FollowState.BLOCKED
     assert step.event is TourEvent.BLOCKED
+
+
+# Party check. ``group`` is the distance to someone on the path behind:
+# a number when someone follows, inf when nobody, None when unknown.
+NOBODY = math.inf
+
+
+def test_unknown_group_never_waits():
+    """Without a group reading the follower keeps driving (old behavior)."""
+    follower = TourFollower(straight_tour(20), CONFIG)
+    follower.step(at(0.0), 0.0)
+    step = follower.step(at(0.0), 30.0)
+    assert step.command.linear > 0.0
+
+
+def test_group_following_keeps_driving():
+    """Someone 1 m behind on the path: no waiting."""
+    follower = TourFollower(straight_tour(20), CONFIG)
+    follower.step(at(0.0), 0.0, group=1.0)
+    step = follower.step(at(0.0), 10.0, group=1.0)
+    assert follower.state is FollowState.FOLLOWING
+    assert step.command.linear > 0.0
+
+
+def test_waits_after_nobody_follows_for_3_s():
+    """Short gaps are fine; 3 s with nobody behind stops the robot."""
+    follower = TourFollower(straight_tour(20), CONFIG)
+    follower.step(at(0.0), 0.0, group=1.0)
+    assert follower.step(at(0.0), 2.9, group=NOBODY).command.linear > 0.0
+    step = follower.step(at(0.0), 3.0, group=NOBODY)
+    assert step.event is TourEvent.WAITING_FOR_GROUP
+    assert follower.state is FollowState.WAITING
+    assert step.command.linear == 0.0 and step.command.angular == 0.0
+
+
+def test_resumes_when_group_catches_up():
+    """Someone back on the path ends the wait."""
+    follower = TourFollower(straight_tour(20), CONFIG)
+    follower.step(at(0.0), 0.0, group=1.0)
+    follower.step(at(0.0), 3.0, group=NOBODY)
+    assert follower.step(at(0.0), 5.0, group=NOBODY).command.linear == 0.0
+    assert follower.step(at(0.0), 6.0, group=1.2).command.linear == 0.0
+    step = follower.step(at(0.0), 7.0, group=1.0)     # back for 1 s
+    assert step.event is TourEvent.GROUP_CAUGHT_UP
+    assert step.command.linear > 0.0
+
+
+def test_brief_reading_does_not_end_the_wait():
+    """Someone lingering at the edge of the range flickers in and out."""
+    follower = TourFollower(straight_tour(20), CONFIG)
+    follower.step(at(0.0), 0.0, group=1.0)
+    follower.step(at(0.0), 3.0, group=NOBODY)          # waiting
+    follower.step(at(0.0), 4.0, group=1.45)            # seen once
+    follower.step(at(0.0), 4.5, group=NOBODY)          # gone again
+    step = follower.step(at(0.0), 5.2, group=1.45)     # seen again
+    assert follower.state is FollowState.WAITING
+    assert step.command.linear == 0.0
+
+
+def test_gives_up_after_20_s_until_next_stop():
+    """After 20 s the robot carries on and does not wait again this leg."""
+    follower = TourFollower(straight_tour(20, stop_indexes=[10]), CONFIG)
+    follower.step(at(0.0), 0.0, group=1.0)
+    follower.step(at(0.0), 3.0, group=NOBODY)
+    step = follower.step(at(0.0), 23.0, group=NOBODY)
+    assert step.event is TourEvent.GROUP_LOST
+    assert step.command.linear > 0.0
+    step = follower.step(at(0.0), 40.0, group=NOBODY)
+    assert follower.state is FollowState.FOLLOWING
+    assert step.command.linear > 0.0
+    # Reaching the stop re-arms the check for the next leg.
+    follower.index = 10
+    step = follower.step(at(2.5), 41.0, group=NOBODY)
+    assert step.event is TourEvent.ARRIVED_AT_STOP
+    assert follower.party_given_up is False
+
+
+def test_no_waiting_during_stop_pause():
+    """The group may wander at a stop; the 3 s only count while driving."""
+    follower = TourFollower(straight_tour(20, stop_indexes=[2]), CONFIG)
+    follower.step(at(0.5), 0.0, group=1.0)                # at the stop
+    assert follower.state is FollowState.PAUSED
+    follower.step(at(0.5), 9.0, group=NOBODY)
+    step = follower.step(at(0.5), 10.0, group=NOBODY)     # pause over
+    assert follower.state is FollowState.FOLLOWING
+    assert step.command.linear > 0.0
+
+
+def test_path_behind_needs_enough_driving():
+    """No path to check until the robot has driven the requested length."""
+    follower = TourFollower(straight_tour(20), CONFIG)
+    assert follower.path_behind(at(0.0), 1.5) is None
+    follower.index = 8                                    # at x = 2.0
+    path = follower.path_behind(at(1.9), 1.5)
+    assert path[0] == Point(1.9, 0.0)
+    assert path[1] == Point(1.75, 0.0)
+    assert path[-1].x <= 1.9 - 1.5 + 1e-9

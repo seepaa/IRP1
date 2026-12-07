@@ -192,42 +192,55 @@ about 0.1 m/s and 0.2 rad/s.
 
 ## Terminal 4: record a tour (desktop)
 
-Open a new terminal with the same lines as Terminal 3 (exports and `source`,
-no daemon restart), then start the recorder:
+For recording and demos, launch Terminal 2 with
+`ros2 launch proj1 robot.launch.py forward_speed:=0.0`. The robot then stays
+still between key presses instead of wandering off. The tour runner sends its
+own speeds, so this setting does not slow the tour.
+
+Put a tape mark on the floor, plus a strip along one side of the robot to
+mark its heading. Drive the robot onto the mark, facing the start direction,
+and press `k`. Then open a new terminal with the same lines as Terminal 3
+(exports and `source`, no daemon restart) and start the recorder:
 
 ```bash
 ros2 run proj1 tour_recorder
 ```
 
-Drive the route with the keyboard in Terminal 3. At each stop, press `k` and
-mark it from one more terminal set up the same way:
+It prints `Start pose set; tour is relative to it`. Everything is stored
+relative to this pose (metres ahead and to the left), so the robot must be
+on the mark when the recorder starts.
+
+Open Terminal 5 the same way and paste these shortcuts once:
 
 ```bash
-ros2 service call /tour_recorder/mark_stop std_srvs/srv/Trigger
+alias mark='ros2 service call /tour_recorder/mark_stop std_srvs/srv/Trigger'
+alias save='ros2 service call /tour_recorder/save_tour std_srvs/srv/Trigger'
 ```
 
-At the end, save:
-
-```bash
-ros2 service call /tour_recorder/save_tour std_srvs/srv/Trigger
-```
-
-The tour is saved to `~/tours/tour.json`, in the `odom` frame, with a
-breadcrumb about every 0.25 m. Odometry resets when the robot reboots, so
-replay a tour in the same session it was recorded in. To check a stop, run
-`ros2 run tf2_ros tf2_echo odom base_link` while marking it and compare x/y.
+Drive the route with the keyboard in Terminal 3. At each stop, press `k`,
+then type `mark` in Terminal 5 once (marking twice makes two stops at the
+same spot). At the end, type `save`. The reply should be
+`Saved N stops and M breadcrumbs to /home/<user>/tours/tour.json`.
 
 ## Terminal 4: run a tour (desktop)
 
-Stop the recorder (Ctrl+C) and drive the robot back to where the recording
-started. Then, in the same terminal:
+Stop the recorder (Ctrl+C). Put the robot back on the tape mark, facing the
+same way as when recording (carrying it is fine). Do not touch the keyboard
+from here on: any key press takes over for 5 s. Then, in Terminal 4:
 
 ```bash
 ros2 run proj1 tour_runner
 ```
 
-The runner follows the breadcrumbs, pauses 10 s at each stop, and parks at
-the end. The controller log in Terminal 2 shows `Behavior: nav` while it
+The runner prints `Tour started (relative to this start pose)`, follows the
+breadcrumbs, pauses 10 s at each stop, and parks at the end. To run the tour
+again, put the robot back on the mark the same way and run the same command;
+the tour is not re-recorded.
+
+Do not use `/reset_pose` for tours. It resets the position but not the
+heading, which rotates the tour. A heading error when placing the robot also
+rotates the whole tour (10 degrees is about 0.5 m sideways at 3 m), so line
+up with the heading strip each time. The controller log in Terminal 2 shows `Behavior: nav` while it
 steers; a bump, escape or avoid still takes over. The runner logs
 `Arrived at stop_1: error X cm` at each stop and appends the same numbers to
 `~/tours/results.csv`. Options, for example:
@@ -306,6 +319,21 @@ ros2 topic pub -r 10 /nav_cmd geometry_msgs/msg/Twist "{linear: {x: 0.05}}"
    `ros2 launch proj1 robot.launch.py halt_on_cliff:=false`
 8. **Too fast or too slow** — Ctrl+C, then
    `ros2 launch proj1 robot.launch.py forward_speed:=0.08 turn_speed:=0.4`
+9. **`could not disable Create 3 reflexes: Node not found`** about two
+   minutes after launch: on these robots the Create 3 sits behind a relay
+   (`create3_repub`), so its `motion_control` node is not visible from the
+   desktop and the reflexes stay on. Effect: after a bump the robot backs up
+   briefly on its own, then the controller's `halt` takes over. Tours still
+   finish. Known issue, not fixed.
+10. **Mapper warns `Robot odom pose (...) is outside the map grid`**: the
+    map is 20 m x 20 m around the odom origin, and odometry is not reset
+    between sessions, so the robot can be more than 10 m from that origin.
+    The map stops updating; tours are not affected.
+11. **Tour runner drives the wrong way or the tour comes out rotated**: the
+    robot was not on the tape mark or not facing the same way as when
+    recording. Ctrl+C, line it up, run again. A tour recorded before the
+    Dec 7 update (no `relative_to_start` in the file) only works in the same
+    session without moving the robot by hand; record it again.
 
 # Project 1: simulation
 

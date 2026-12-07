@@ -78,6 +78,8 @@ Last updated Dec 6, 2026.
   (localization).
 - **Talking point:** "Odometry was enough for short tours; drift is the main
   reason localization is the top future-work item."
+- **Update Dec 7:** see decision 20; tours are now stored relative to the
+  start pose, so the same-session limit no longer applies.
 
 ### 7. Breadcrumb every 0.25 m
 
@@ -224,6 +226,26 @@ Last updated Dec 6, 2026.
   back.
 - **Poster:** Approach details (3T skills report failure).
 
+### 20. Tours stored relative to the start pose (Dec 7)
+
+- **Problem found on the robot:** replayed tours drove the wrong way or came
+  out rotated. Carrying the robot back to the start does not move odometry,
+  and the Create 3 `/reset_pose` service resets position but not heading.
+- **Options:** reset odometry before every run; or store the tour relative
+  to the robot's pose when recording starts and follow it relative to the
+  pose when the runner starts.
+- **Choice:** relative to the start pose (`relative_to_start` in the tour
+  file, `to_start_frame()` in `tour.py`, tested with pytest). Older files
+  still run in plain odom.
+- **Why:** no reset step to forget, the robot may be carried, and a tour
+  survives a reboot. The only rule: start on the same mark, facing the same
+  way.
+- **Result:** 5 of 5 runs completed on `leatherback` after the change.
+- **Poster:** Approach details (teach and repeat); Discussion (odometry).
+- **Talking point:** "The tour is stored like directions to a person: two
+  metres ahead, then one to the left, so it works from the start mark no
+  matter what odometry says."
+
 ## Project 2 lessons that shaped the design
 
 - Teleop must be remapped to `/teleop_cmd`; without it the controller
@@ -235,6 +257,9 @@ Last updated Dec 6, 2026.
   times out when hazard messages stop (same idea as decision 2).
 - On `leatherback`, `/scan` once had no publisher although the lidar spun;
   restarting the robot's `rplidar.launch.py` fixed it.
+- On these robots the Create 3 is behind a relay (`create3_repub`), so the
+  launch cannot disable its bump reflexes ("Node not found"); the robot
+  backs up briefly after a bump before the halt takes over.
 
 These fit the poster's Discussion (comparison to expectations: simulation
 vs. the real robot).

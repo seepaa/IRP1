@@ -76,6 +76,8 @@ Parameters:
     party_absent_after (float, 3.0): s nobody behind before waiting.
     party_resume_after (float, 1.0): s someone must be back to resume.
     party_give_up_after (float, 20.0): s waiting before carrying on.
+    chimes (bool, True): play the chimes in ``proj1.chimes`` (uh oh,
+        follow me, continuing, tour done).
 
 Subscribes:
     /scan (sensor_msgs/LaserScan): with ``recover_blocked`` or
@@ -83,6 +85,7 @@ Subscribes:
 
 Publishes:
     /nav_cmd (geometry_msgs/Twist): suggested motion for the controller.
+    /cmd_audio (irobot_create_msgs/AudioNoteVector): chimes.
 
 Example::
 
@@ -95,7 +98,10 @@ from datetime import datetime
 import math
 import os
 
+from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Twist
+from irobot_create_msgs.msg import AudioNote
+from irobot_create_msgs.msg import AudioNoteVector
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -107,6 +113,8 @@ from tf2_ros import Buffer
 from tf2_ros import TransformException
 from tf2_ros import TransformListener
 
+from proj1.chimes import chime_for_event
+from proj1.chimes import split_seconds
 from proj1.go_to_point import GoToPointConfig
 from proj1.go_to_point import Pose2D
 from proj1.occupancy_mapper import yaw_from_quaternion
@@ -200,6 +208,7 @@ class TourRunner(Node):
             'scan_timeout', 0.5).value                           # s
         self.log_sectors = self.declare_parameter(
             'log_sectors', False).value
+        self.chimes = self.declare_parameter('chimes', True).value
         # Declared by type so the default can be an empty list.
         blanked_deg = self.declare_parameter(
             'blanked_angles_deg', Parameter.Type.DOUBLE_ARRAY).value or []
@@ -237,6 +246,8 @@ class TourRunner(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.nav_pub = self.create_publisher(Twist, '/nav_cmd', 10)
+        self.audio_pub = self.create_publisher(
+            AudioNoteVector, '/cmd_audio', 10)
         if self.recover_blocked or self.party_check:
             self.create_subscription(
                 LaserScan, '/scan', self.scan_callback,
@@ -348,11 +359,26 @@ class TourRunner(Node):
                 f'Tour done in {now - self.start_time:.1f} s; parked')
         elif step.event in RECOVERY_EVENTS:
             self.record_event(step.event, pose, scan)
+        self.play_chime(step.event)
 
         msg = Twist()
         msg.linear.x = step.command.linear
         msg.angular.z = step.command.angular
         self.nav_pub.publish(msg)
+
+    def play_chime(self, event):
+        """Play the chime for ``event`` on the robot's speaker, if any."""
+        notes = chime_for_event(event) if self.chimes else None
+        if not notes:
+            return
+        msg = AudioNoteVector()
+        msg.append = False      # cut off any chime still playing
+        for note in notes:
+            sec, nanosec = split_seconds(note.duration)
+            msg.notes.append(AudioNote(
+                frequency=note.frequency,
+                max_runtime=Duration(sec=sec, nanosec=nanosec)))
+        self.audio_pub.publish(msg)
 
     def record_stop(self, stop, pose):
         """Log and save how far the robot stopped from the recorded spot."""

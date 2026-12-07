@@ -10,10 +10,18 @@ the breadcrumbs knows where to pause. JSON layout::
 
     {
       "frame": "odom",
+      "relative_to_start": true,
       "breadcrumbs": [{"x": 0.0, "y": 0.0}, ...],
       "stops": [{"name": "stop_1", "x": 1.2, "y": 0.4, "yaw": 1.57,
                  "breadcrumb_index": 5}, ...]
     }
+
+With ``relative_to_start`` the points are measured from the robot's pose
+when recording began (x straight ahead, y to the left), not from the odom
+origin. Odometry is not reset between runs (``/reset_pose`` on the Create 3
+does not reset the heading), so a runner that converts its own poses the
+same way can start anywhere, as long as it starts on the same spot facing
+the same way. Older tour files without the field are in plain odom.
 """
 
 from dataclasses import asdict
@@ -50,6 +58,7 @@ class Tour:
     frame: str
     breadcrumbs: list[Point] = field(default_factory=list)
     stops: list[Stop] = field(default_factory=list)
+    relative_to_start: bool = False  # points measured from the start pose
 
 
 def distance(a, b):
@@ -67,6 +76,23 @@ def should_drop_breadcrumb(last, current, spacing):
     return last is None or distance(last, current) >= spacing
 
 
+def to_start_frame(x, y, yaw, start_x, start_y, start_yaw):
+    """
+    Return pose (x, y, yaw) as seen from the start pose.
+
+    The result's x is the distance straight ahead of the start pose, y the
+    distance to its left, and yaw the heading relative to the start
+    heading, wrapped to (-pi, pi].
+    """
+    dx = x - start_x
+    dy = y - start_y
+    c = math.cos(start_yaw)
+    s = math.sin(start_yaw)
+    rel_yaw = yaw - start_yaw
+    return (c * dx + s * dy, -s * dx + c * dy,
+            math.atan2(math.sin(rel_yaw), math.cos(rel_yaw)))
+
+
 def tour_to_dict(tour):
     """Convert a Tour to plain dicts and lists for JSON."""
     return asdict(tour)
@@ -78,6 +104,7 @@ def tour_from_dict(data):
         frame=data['frame'],
         breadcrumbs=[Point(**p) for p in data['breadcrumbs']],
         stops=[Stop(**s) for s in data['stops']],
+        relative_to_start=data.get('relative_to_start', False),
     )
 
 

@@ -7,6 +7,11 @@ robot has moved ``breadcrumb_spacing`` metres. Calling ``~/mark_stop``
 records the current pose as the next stop; ``~/save_tour`` writes everything
 to ``tour_path`` as JSON (format in ``proj1.tour``).
 
+Everything is stored relative to the robot's pose when recording starts
+(x straight ahead, y to the left), so start the recorder with the robot on
+the start mark. The tour runner must start on the same mark, facing the
+same way.
+
 The recorder only listens. It never publishes motion commands.
 
 Parameters:
@@ -41,6 +46,7 @@ from proj1.tour import Point
 from proj1.tour import save_tour
 from proj1.tour import should_drop_breadcrumb
 from proj1.tour import Stop
+from proj1.tour import to_start_frame
 from proj1.tour import Tour
 
 
@@ -62,8 +68,9 @@ class TourRecorder(Node):
         self.tour_path = self.declare_parameter(
             'tour_path', '~/tours/tour.json').value
 
-        self.tour = Tour(frame=self.fixed_frame)
-        self.pose = None    # latest (Point, yaw), None until TF arrives
+        self.tour = Tour(frame=self.fixed_frame, relative_to_start=True)
+        self.start = None   # (x, y, yaw) in fixed_frame when recording began
+        self.pose = None    # latest (Point, yaw) from the start, None until TF
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -95,6 +102,12 @@ class TourRecorder(Node):
                 f'No TF {self.fixed_frame} -> {self.base_frame} yet',
                 throttle_duration_sec=5.0)
             return
+        point, yaw = pose
+        if self.start is None:
+            self.start = (point.x, point.y, yaw)
+            self.get_logger().info('Start pose set; tour is relative to it')
+        x, y, yaw = to_start_frame(point.x, point.y, yaw, *self.start)
+        pose = (Point(x, y), yaw)
         self.pose = pose
         last = self.tour.breadcrumbs[-1] if self.tour.breadcrumbs else None
         if should_drop_breadcrumb(last, pose[0], self.spacing):

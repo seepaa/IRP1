@@ -1,11 +1,17 @@
 """Tests for the pure tour logic in proj1.tour (no ROS needed)."""
 
+import math
+
+import pytest
+
 from proj1.tour import load_tour
 from proj1.tour import Point
 from proj1.tour import save_tour
 from proj1.tour import should_drop_breadcrumb
 from proj1.tour import Stop
+from proj1.tour import to_start_frame
 from proj1.tour import Tour
+from proj1.tour import tour_from_dict
 
 
 def test_first_breadcrumb_always_dropped():
@@ -30,3 +36,39 @@ def test_save_and_load_round_trip(tmp_path):
     )
     path = save_tour(tour, str(tmp_path / 'new_folder' / 'tour.json'))
     assert load_tour(path) == tour
+
+
+def test_start_frame_ahead_and_left():
+    """From a start facing +y in odom, +y is ahead and -x is to the left."""
+    start = (1.0, 2.0, math.pi / 2)
+    assert to_start_frame(1.0, 3.0, math.pi / 2, *start) == pytest.approx(
+        (1.0, 0.0, 0.0))
+    assert to_start_frame(0.0, 2.0, math.pi, *start) == pytest.approx(
+        (0.0, 1.0, math.pi / 2))
+
+
+def test_start_frame_same_tour_from_two_starts():
+    """The same drive from two different odom start poses gives one path."""
+    # Start A at the origin facing +x, start B somewhere else facing 80 deg.
+    # In both cases the robot drives 2 m straight, then 1 m to its left.
+    a = (0.0, 0.0, 0.0)
+    b = (-6.0, 4.0, math.radians(80))
+
+    def drive(start, ahead, left):
+        x0, y0, yaw0 = start
+        return (x0 + ahead * math.cos(yaw0) - left * math.sin(yaw0),
+                y0 + ahead * math.sin(yaw0) + left * math.cos(yaw0))
+
+    for ahead, left in [(2.0, 0.0), (2.0, 1.0)]:
+        xa, ya = drive(a, ahead, left)
+        xb, yb = drive(b, ahead, left)
+        assert to_start_frame(xa, ya, 0.0, *a)[:2] == pytest.approx(
+            (ahead, left))
+        assert to_start_frame(xb, yb, 0.0, *b)[:2] == pytest.approx(
+            (ahead, left))
+
+
+def test_old_tour_files_load_as_odom():
+    """A tour saved before relative_to_start existed is plain odom."""
+    tour = tour_from_dict({'frame': 'odom', 'breadcrumbs': [], 'stops': []})
+    assert tour.relative_to_start is False

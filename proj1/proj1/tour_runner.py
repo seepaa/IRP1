@@ -13,8 +13,12 @@ results. After the last breadcrumb it keeps sending zero commands, so the
 robot stays parked instead of wandering.
 
 The tour starts as soon as the node runs. Start the robot where the tour was
-recorded from (for example the dock), in the same session: the tour is in
-the ``odom`` frame, which resets when the robot reboots.
+recorded from (for example a tape mark), facing the same way. Tours saved
+``relative_to_start`` are followed relative to the robot's pose when this
+node starts, so odometry does not need resetting and the robot may be
+carried back to the mark. Older tours are in plain ``odom``, which resets
+when the robot reboots, so those only work in the session they were
+recorded in.
 
 Parameters:
     tour_path (str, '~/tours/tour.json'): tour file to run.
@@ -57,6 +61,7 @@ from proj1.go_to_point import GoToPointConfig
 from proj1.go_to_point import Pose2D
 from proj1.occupancy_mapper import yaw_from_quaternion
 from proj1.tour import load_tour
+from proj1.tour import to_start_frame
 from proj1.tour_follower import FollowerConfig
 from proj1.tour_follower import TourEvent
 from proj1.tour_follower import TourFollower
@@ -98,6 +103,8 @@ class TourRunner(Node):
         # Fail loudly at start rather than drive with no tour.
         tour = load_tour(tour_path)
         self.fixed_frame = tour.frame
+        self.relative_to_start = tour.relative_to_start
+        self.start = None   # Pose2D in fixed_frame when the tour started
         self.follower = TourFollower(tour, config)
         self.start_time = None
 
@@ -138,7 +145,14 @@ class TourRunner(Node):
         now = self.now_seconds()
         if self.start_time is None:
             self.start_time = now
-            self.get_logger().info('Tour started')
+            self.start = pose
+            self.get_logger().info(
+                'Tour started' + (' (relative to this start pose)'
+                                  if self.relative_to_start else ''))
+        if self.relative_to_start:
+            pose = Pose2D(*to_start_frame(
+                pose.x, pose.y, pose.yaw,
+                self.start.x, self.start.y, self.start.yaw))
 
         step = self.follower.step(pose, now)
         if step.event is TourEvent.ARRIVED_AT_STOP:

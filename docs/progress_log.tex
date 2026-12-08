@@ -1,0 +1,682 @@
+% D.U.C.K. tour guide: progress log, Dec 4 to Dec 8, 2026.
+% Build from docs/: tectonic progress_log.tex  (or pdflatex progress_log.tex)
+
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{graphicx}
+\usepackage{enumitem}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usepackage{placeins}
+\usepackage{hyperref}
+\setlist{itemsep=2pt, topsep=4pt}
+\sloppy
+
+\newcommand{\robot}[1]{\textbf{Robot:} \texttt{#1}.}
+\newcommand{\entry}[2]{\subsection*{#1: #2}}
+\newcommand{\problem}[3]{%
+  \par\noindent\textbf{Problem:} #1\par
+  \noindent\textbf{Cause:} #2\par
+  \noindent\textbf{Fix:} #3\par\smallskip}
+
+\title{D.U.C.K. Tour Guide: Progress Log\\
+\large Runs, refactors, robot behavior and fixes}
+\author{Kiara Nelson and Sadia Nowrin}
+\date{CS 4023/5023 Intelligent Robotics, Major Project\\
+Last updated December 8, 2026}
+
+\begin{document}
+\maketitle
+
+\section*{How to read this log}
+
+Each entry is one work session, in date order. Code sessions list what
+changed and why. Lab sessions list the robot used, what the robot did, each
+problem with its cause and fix, and where the evidence is stored. Commit
+IDs refer to the \texttt{final-project} branch. Design decision numbers
+refer to \texttt{docs/design\_decisions.md}.
+
+\section{Timeline}
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}l l X l@{}}
+\toprule
+Date & Type & Work & Unit tests \\
+\midrule
+Sep 26 to Oct 23 & Code, lab & Projects 1 and 2: reactive controller and
+  mapper in Gazebo, then on a TurtleBot 4 & \\
+Dec 4 & Code & Mapper on by default, tour recorder, teleop remap restored
+  & 3 \\
+Dec 5 & Lab & Teleop, mapper, recorder and bump halt checked on the robot
+  & 3 \\
+Dec 6 & Code & Go-to-point steering, tour follower, \texttt{/nav\_cmd}
+  behavior, tour runner & 18 \\
+Dec 6 to 7 (night) & Lab & First autonomous tours; start-relative tours;
+  5 of 5 runs & 18 \\
+Dec 7 (day) & Code & \texttt{k} key marks stops; blocked-path recovery
+  & 41 \\
+Dec 7 (evening) & Lab & Blocked path tested; party check and chimes built
+  and tested & 60 \\
+Dec 7 (late) & Code, lab & Map centred on start; tour drawn in RViz;
+  README rewrite & 71 \\
+Dec 8 & Lab, code & Stop-and-go loop found; lane check, steering
+  detour, bump back-up, stale-lidar stop; tested on the robot & 69 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The test count drops on Dec 8 because tests for the removed two-detour
+limit were replaced by new recovery tests.
+
+\section{Background: Projects 1 and 2}
+
+\entry{Sep 26 to Oct 2}{Project 1, simulation}
+A room world and launch file for Gazebo, and \texttt{reactive\_node.py}: a
+subsumption controller with halt on bump, keyboard teleop, escape, avoid,
+random turn and forward. An occupancy mapper builds \texttt{/map} from the
+lidar. Fixes in this period: the lidar TF lookup, velocity commands the
+simulator rejected, and keyboard commands held for 5\,s instead of 0.5\,s
+so a single key press keeps the robot moving.
+
+\entry{Oct 19 to Oct 23}{Project 2, physical TurtleBot 4}
+The same controller ran on a TurtleBot 4 in REPF B4. Lessons carried into
+the final project:
+\begin{itemize}
+  \item Teleop must publish on \texttt{/teleop\_cmd}. Without the remap,
+        the keyboard and the controller both publish \texttt{/cmd\_vel}
+        and the controller overwrites the keyboard.
+  \item Odometry over Wi-Fi needs best-effort (sensor data) QoS.
+  \item A lost ``bumper released'' message could halt the robot forever,
+        so halt times out when hazard messages stop.
+\end{itemize}
+
+\section{Final project}
+
+\entry{Dec 4}{Mapper default and tour recorder (code)}
+\begin{itemize}
+  \item \textbf{Mapper on by default} (\texttt{dd5e00a}, decision 5). The
+        project requires \texttt{/map}, and a launch flag is easy to forget
+        in a demo.
+  \item \textbf{Tour recorder} (\texttt{4395758}, decisions 6 to 9). A
+        node samples TF \texttt{odom}~$\to$~\texttt{base\_link} at 10\,Hz,
+        drops a breadcrumb every 0.25\,m, and offers two services:
+        \texttt{mark\_stop} and \texttt{save\_tour}. Each stop stores the
+        index of its breadcrumb. The tour is saved as JSON. The recorder
+        never publishes motion.
+  \item \textbf{Teleop remap restored in the README} (\texttt{ec152b5}).
+        It had been removed as ``redundant''; without it the keyboard
+        stops working (Project 2 lesson above).
+\end{itemize}
+
+\entry{Dec 5}{First lab session}
+\robot{leatherback}
+\begin{itemize}
+  \item Teleop drove the robot through the controller.
+  \item The plain launch command started the mapper.
+  \item \textbf{Recorder check:} 53 breadcrumbs, mean spacing 0.255\,m
+        (max 0.285\,m). \texttt{stop\_1} was saved at $(-6.215, 2.206)$;
+        \texttt{tf2\_echo} showed $(-6.216, 2.206)$ at the same moment.
+  \item Bump halt worked on the real robot.
+\end{itemize}
+\problem{the controller stayed on \texttt{Waiting for /odom and /scan}
+although the lidar was spinning.}
+{\texttt{/scan} had 0 publishers; the lidar driver on the robot was not
+running.}
+{start \texttt{rplidar.launch.py} by hand over SSH and keep it running.
+Check with \texttt{ros2 topic info /scan} (publisher count), not
+\texttt{ros2 topic list}.}
+\problem{edits did not show up after building.}
+{the lab desktop has two clones of the repo, and only
+\texttt{\textasciitilde/ros2\_ws/src/IRP1} is built.}
+{edit and pull only in the workspace clone. Added to the README.}
+\noindent\textbf{Evidence:} \texttt{poster/figures/tour\_2026-12-05.json},
+\texttt{recorded\_tour\_2026-12-05.png}.
+
+\entry{Dec 6}{Tour following (code, no robot)}
+Written and unit tested on a laptop without ROS.
+\begin{itemize}
+  \item \textbf{Go-to-point steering} (\texttt{ae9bf95}, decisions 10
+        and 11). Turn rate proportional to heading error (gain 1.5,
+        capped at 0.5\,rad/s); forward speed falls to zero at
+        $60^\circ$ of heading error, so the robot slows the more it has
+        to turn. Reach tolerance 0.15\,m for breadcrumbs, 0.10\,m for
+        stops.
+  \item \textbf{Tour follower state machine} (\texttt{145ef23}, decisions
+        13 to 16). States FOLLOWING, PAUSED and DONE. A fixed pause at each
+        stop. If pushed off the path, skip ahead to a closer breadcrumb,
+        at most 4 ahead and never past a stop. Time is passed in, so tests
+        can check exact pause lengths.
+  \item \textbf{\texttt{nav} behavior and tour runner} (\texttt{583f8cc},
+        decisions 1, 2, 17 to 19). The runner only publishes
+        \texttt{/nav\_cmd}; the controller treats it as priority 5, below
+        halt, teleop, escape and avoid. Commands older than 0.5\,s are
+        ignored, so a crashed runner stops steering at once. The runner
+        logs its own stop error to \texttt{results.csv}.
+\end{itemize}
+
+\entry{Night of Dec 6 to 7}{First autonomous tours}
+\robot{leatherback}
+\begin{itemize}
+  \item Built clean; 18 tests passed.
+  \item A hand-published \texttt{/nav\_cmd} gave \texttt{Behavior: nav};
+        teleop overrode it; a bump halted it.
+  \item \textbf{First tour run:} 4 stops (one duplicated by marking twice),
+        completed in 115\,s.
+\end{itemize}
+\problem{replayed tours drove the wrong way or came out rotated.}
+{carrying the robot back to the start does not change odometry, and the
+Create~3 \texttt{/reset\_pose} service resets position but not heading.}
+{store the tour relative to the robot's pose when recording starts, and
+follow it relative to the pose when the runner starts (\texttt{48e965d},
+decision 20). Rule: start on the same tape mark, facing the same way.}
+\noindent\textbf{Result after the fix:} 5 of 5 runs completed, 3 stops each,
+about 118\,s per run (Figure~\ref{fig:runs}). Over 15 arrivals the error by
+odometry was mean 9.5\,cm, SD 0.3\,cm, range 9.1 to 10.0\,cm. This is
+bounded by the 10\,cm stop tolerance, so it shows ``arrived within
+tolerance'', not true accuracy. At each stop the five stopping points lie
+within 0.5\,cm of their mean.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.7\linewidth]{poster/figures/tour_runs_relative_2026-12-07.png}
+\caption{Five autonomous runs of the same start-relative tour, Dec 7.}
+\label{fig:runs}
+\end{figure}
+
+\noindent Other behavior noted:
+\begin{itemize}
+  \item The Create~3 bump reflex could not be disabled from the launch
+        (``Node not found''), so the robot backed up briefly after a bump
+        before the halt took over. Fixed on Dec 8.
+  \item The mapper drops scans more than 10\,m from its origin.
+  \item The robot wanders between key presses unless launched with
+        \texttt{forward\_speed:=0.0}; used for recording and demos.
+\end{itemize}
+\noindent\textbf{Evidence:} \texttt{results\_relative\_2026-12-07.csv},
+\texttt{tour\_relative\_2026-12-07.json}, \texttt{tour\_run\_2026-12-07.png}.
+
+\entry{Dec 7 (day)}{Stop key and blocked-path recovery (code)}
+\begin{itemize}
+  \item \textbf{\texttt{k} marks a stop while recording} (\texttt{9dee924},
+        decision 21). Switching terminals to type \texttt{mark} was slow in
+        a live demo. The recorder now marks a stop on the keyboard's stop
+        command, if the robot is at least 0.25\,m from the last stop.
+  \item \textbf{Lidar sectors} (\texttt{perception.py}, decision 24):
+        closest return in front, left, right and rear sectors, rotated by
+        the lidar's mounting angle from TF. Chosen over an existing leg
+        detector, which targets an older ROS 2 release.
+  \item \textbf{Blocked path: wait, then go around} (\texttt{d03536f},
+        \texttt{b5f2cd9}, decisions 22 and 23). New states BLOCKED and
+        DETOUR. Stop at 0.5\,m; resume after 1\,s clear; after 10\,s,
+        drive to a point 0.6\,m to the side with more room, at most two
+        detours per leg.
+\end{itemize}
+\problem{the first plan was to let the controller's avoid behavior steer
+around the person.}
+{avoid only reacts within 1\,ft, and the demo runs with
+\texttt{forward\_speed:=0.0}.}
+{the follower drives the detour itself with go-to-point steering.}
+\problem{a unit test showed every detour returning straight to BLOCKED.}
+{when a detour starts, the person is still 0.4\,m ahead, inside the
+0.5\,m block distance.}
+{during a detour only 0.3\,m counts as blocked. A test covers it.}
+
+\entry{Dec 7 (evening)}{Recovery, party check and chimes on the robot}
+\robot{leatherback}, reusing the Dec 7 relative tour.
+\begin{itemize}
+  \item \textbf{Blocked path:} \texttt{Path blocked} and \texttt{Way clear}
+        worked. A person staying in front gave two detours, then the tour
+        finished in 170.7\,s. During one detour the robot passed 0.35\,m
+        from an object on its left.
+\end{itemize}
+\problem{the tour runner logged ``No recent /scan'' and never saw
+anyone.}
+{two lidar drivers were running at once (publisher count 2), and neither
+sent usable scans. The controller did not notice, because it only waited
+for the first scan.}
+{stop and restart the hand-started driver; the README now says the
+publisher count must be exactly 1.}
+\begin{itemize}
+  \item \textbf{Party check built and tested} (\texttt{18f4ed4}, decisions
+        26 to 28). The rear sector alone counted chairs and other robots
+        as ``the group''. Now only lidar returns on the path just driven
+        count (corridor 0.4\,m, up to 1.5\,m behind: ``ducks in a row'').
+        Nobody there for 3\,s: stop and wait. Give up after 20\,s until the
+        next stop.
+\end{itemize}
+\problem{a person lingering near 1.5\,m made the robot stop, resume and
+stop again.}
+{the person flickered in and out of range, and one scan in range was
+enough to resume.}
+{resume only after someone has been back for 1\,s (decision 28).}
+\noindent\textbf{Result:} waited and resumed cleanly, the 20\,s give-up
+worked, all 3 stops, 162.5\,s. One extra 3\,s wait after catching up, when
+the follower was off the path.
+\begin{itemize}
+  \item \textbf{Chimes} (\texttt{2c5a001}, decision 29): ``uh oh'' when
+        blocked, ``uh oh'' and ``quack quack'' when waiting for the group,
+        a rising tune when they catch up, a jingle at the end. Full run
+        with chimes: all 3 stops, waits, catch-ups and one 20\,s give-up,
+        151\,s.
+\end{itemize}
+\noindent\textbf{Evidence:} \texttt{events\_2026-12-07.csv},
+\texttt{results\_2026-12-07\_evening.csv}.
+
+\entry{Dec 7 (late)}{Map, RViz and README}
+\begin{itemize}
+  \item README rewritten for the final project, with a five-terminal quick
+        start; the Project 1 simulation moved to \texttt{docs/simulation.md}
+        (\texttt{1dc2697}).
+  \item The mapper centres its 20\,m grid on the first odometry pose, which
+        removes the ``outside the map grid'' drops (\texttt{4a40679}).
+  \item The recorded path and stops are drawn in RViz.
+\end{itemize}
+\problem{the robot test on \texttt{galapagos} hung on
+\texttt{Waiting for /odom and /scan}.}
+{the terminal had no discovery exports (\texttt{ROS\_LOCALHOST\_ONLY=1}),
+and the robot kept losing power.}
+{paste the full export block in every lab terminal and check with
+\texttt{printenv | grep ROS\_}. Robot test still to do.}
+
+\entry{Dec 8 (early)}{Stop-and-go loop and obstacle steering}
+\robot{leatherback}, a five-stop tour (55 breadcrumbs). Full detail in
+Section~\ref{sec:dec8}.
+\begin{itemize}
+  \item \textbf{Run 1:} completed in 294.8\,s; stop errors 9.2, 9.9, 9.8,
+        9.2, 9.6\,cm; two detours near stop 5 worked.
+  \item \textbf{Runs 2 and 3:} stopped by hand after stop 2.
+\end{itemize}
+\problem{the robot looked stuck in a loop near a chair: blocked and clear
+four times in 17\,s, then a 58\,s detour, then waiting forever.}
+{the $\pm20^\circ$ front cone is about 0.36\,m wide at 0.5\,m, about the
+width of the robot, so a chair at the edge moved in and out of it as the
+robot turned. After two detours the follower only waited.}
+{check a lane as wide as the robot (0.3\,m each side); resume only with
+0.15\,m extra room; after 5\,s, or a second block within 10\,s, steer
+along the open heading nearest a breadcrumb about 1\,m on, keeping to one
+side; no detour limit.}
+\problem{after a bump the robot backed up only a few centimetres.}
+{the Create~3 limits reversing (no rear cliff sensors) unless
+\texttt{safety\_override} is \texttt{backup\_only}.}
+{bump recovery stops 3\,s and backs up 1\,ft, ending early on the
+\texttt{BACKUP\_LIMIT} hazard; the launch tries to set the override; the
+runner remembers bumped spots for 60\,s and steers around them.}
+\problem{\texttt{/scan} went silent for about 75\,s, and the controller
+kept steering on its last scan.}
+{the lidar driver stopped publishing while TF and odometry kept arriving.}
+{a new \texttt{no\_scan} behavior stops the robot when scans are older
+than 1\,s.}
+\noindent\textbf{Demo tuning:} 0.12\,m/s top speed, 5\,s at each stop, a
+quack at tour start (\texttt{904b602}).
+
+\noindent\textbf{Simulated checks} (69 tests pass): a chair on a 4\,m leg
+was passed in 52.0\,s with 0.13\,m to spare; a chair half in the lane in
+46.9\,s; two chairs 0.75\,m apart were passed without stopping.
+
+\noindent\textbf{End of the early session:} after restarting, the
+controller stayed on \texttt{Waiting for /odom and /scan}; most likely the
+lidar did not restart. The new code was tested on the robot later that day.
+
+\entry{Dec 8 (day)}{Robot test of the Dec 8 changes}
+\robot{leatherback}, the same five-stop route.
+\begin{itemize}
+  \item \textbf{Full tour:} 5 of 5 stops in 242.7\,s. Stop errors 9.1,
+        9.4, 7.6, 9.7 and 9.3\,cm, mean 9.0\,cm (odometry).
+  \item \textbf{Obstacle steering:} the path was blocked four times. Each
+        time the robot either resumed once the way cleared or went around
+        and rejoined the tour: two detours on the leg from stop 1 to
+        stop 2 and one just after stop 3. No stop-and-go loop.
+  \item \textbf{Party check:} the robot waited for the group three times;
+        the group caught up twice, and once it gave up after 20\,s and
+        finished the tour.
+  \item \textbf{Bump recovery:} a bump between stop 1 and stop 2 gave a
+        3\,s wait, a 0.31\,m back-up, and a return to the tour.
+\end{itemize}
+\problem{the launch could not disable the Create~3 reflexes or lift the
+back-up limit (``Node not found'').}
+{on the TurtleBot~4 the Create~3 nodes sit under \texttt{/\_do\_not\_use},
+and \texttt{create3\_repub} relays their topics, so plain
+\texttt{/motion\_control} does not exist.}
+{the launch now sets \texttt{reflexes\_enabled} and
+\texttt{safety\_override} on \texttt{/\_do\_not\_use/motion\_control}
+(\texttt{263d54f}). The 0.31\,m back-up shows the override took effect.}
+\noindent\textbf{Evidence:} \texttt{results\_2026-12-08.csv},
+\texttt{events\_2026-12-08.csv}, \texttt{tour\_relative\_2026-12-08.json},
+Figures~\ref{fig:dec8run} and~\ref{fig:dec8rviz}.
+
+\noindent Table~\ref{tab:dec8log} lists every behavior change in the run,
+from the tour runner's event log and stop results. ``Lane'' is the open
+distance in the robot-width lane ahead when the event was logged; ``clear''
+means nothing within 2\,m. Bumps are handled by the controller and are not
+in this log.
+
+\begin{table}[h]
+\centering\footnotesize
+\begin{tabularx}{\linewidth}{@{}r l l l X@{}}
+\toprule
+$t$ (s) & Event & Next stop & Lane / error & Behavior \\
+\midrule
+22 & waiting for group & stop\_1 & clear & Nobody on the path behind for 3 s; stopped and quacked \\
+26 & group caught up & stop\_1 & clear & Someone back on the path for 1 s; continued \\
+30 & arrived & stop\_1 & error 9.1\,cm & Reached the stop; paused 5 s \\
+38 & waiting for group & stop\_2 & clear & Nobody on the path behind for 3 s; stopped and quacked \\
+42 & group caught up & stop\_2 & clear & Someone back on the path for 1 s; continued \\
+42 & blocked & stop\_2 & 0.00\,m & Something in the robot-width lane within 0.5 m; stopped \\
+43 & resumed & stop\_2 & clear & Lane clear to 0.65 m for 1 s; back on the tour \\
+48 & detour & stop\_2 & 0.00\,m & Blocked 5 s, or again within 10 s; steering around \\
+78 & blocked & stop\_2 & 0.22\,m & Something in the robot-width lane within 0.5 m; stopped \\
+83 & detour & stop\_2 & 0.22\,m & Blocked 5 s, or again within 10 s; steering around \\
+96 & resumed & stop\_2 & 1.25\,m & Lane clear to 0.65 m for 1 s; back on the tour \\
+98 & arrived & stop\_2 & error 9.4\,cm & Reached the stop; paused 5 s \\
+113 & blocked & stop\_3 & 0.16\,m & Something in the robot-width lane within 0.5 m; stopped \\
+114 & resumed & stop\_3 & clear & Lane clear to 0.65 m for 1 s; back on the tour \\
+140 & blocked & stop\_3 & 0.10\,m & Something in the robot-width lane within 0.5 m; stopped \\
+141 & arrived & stop\_3 & error 7.6\,cm & Reached the stop; paused 5 s \\
+150 & detour & stop\_4 & 0.50\,m & Blocked 5 s, or again within 10 s; steering around \\
+173 & resumed & stop\_4 & clear & Lane clear to 0.65 m for 1 s; back on the tour \\
+187 & arrived & stop\_4 & error 9.7\,cm & Reached the stop; paused 5 s \\
+200 & waiting for group & stop\_5 & clear & Nobody on the path behind for 3 s; stopped and quacked \\
+220 & group lost & stop\_5 & clear & Nobody behind for 20 s; gave up waiting until the next stop \\
+243 & arrived & stop\_5 & error 9.3\,cm & Reached the stop; paused 5 s \\
+\bottomrule
+\end{tabularx}
+\caption{Behavior log of the Dec 8 run (times from the tour start,
+rounded to 1\,s). Source: \texttt{events\_2026-12-08.csv} and
+\texttt{results\_2026-12-08.csv}.}
+\label{tab:dec8log}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{poster/figures/tour_run_2026-12-08.png}
+\caption{Dec 8 tour on \texttt{leatherback}: recorded route, stops, where
+the robot stopped, and recovery events.}
+\label{fig:dec8run}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\linewidth]{poster/figures/rviz_tour_2026-12-08.png}
+\caption{RViz during the Dec 8 run: the occupancy map (lidar hits in red),
+the recorded path (blue), the stops (orange) and the robot's pose trail
+(green).}
+\label{fig:dec8rviz}
+\end{figure}
+
+\FloatBarrier
+\section{Dec 8 in detail: obstacle recovery and tour tuning}
+\label{sec:dec8}
+
+\subsection{Summary}
+
+Robot runs on December 8 showed that the tour guide could look stuck in
+front of a static obstacle such as a chair. It stopped, resumed, stopped
+again, and after two detours on a leg it waited forever. A bump only moved
+the robot back a few centimetres, and the lidar dropped out for over a
+minute twice without the robot stopping. This section records the
+observations, the cause of each problem, the changes made, and the test
+results. It also lists the tour tuning made for the demo (speed, stop
+pause, start chime).
+
+\subsection{Observations on the robot}
+
+All runs used the robot \texttt{leatherback} and the same five-stop tour
+(55 breadcrumbs, recorded relative to the start pose).
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Run & Outcome & Notes \\
+\midrule
+1 & Completed, 294.8\,s & Stop errors 9.2, 9.9, 9.8, 9.2, 9.6\,cm;
+    two detours near stop 5 worked \\
+2 & Stopped by hand after stop 2 & \texttt{/scan} silent for about
+    75\,s from the stop 2 pause \\
+3 & Stopped by hand after stop 2 & Blocked and clear four times in 17\,s;
+    second detour took 58\,s; \\
+  & & \texttt{/scan} silent from the start of a detour \\
+\bottomrule
+\end{tabular}
+\caption{Tour runs on December 8 before the changes.}
+\label{tab:dec8runs}
+\end{table}
+
+\paragraph{The stop-and-go loop.}
+The old blocked check looked only at a front sector of $\pm 20^\circ$ within
+0.5\,m. At 0.5\,m that sector is $2 \times 0.5 \tan 20^\circ \approx
+0.36$\,m wide, about the width of the robot itself (0.34\,m) and narrower
+near the robot. An obstacle at the edge of the path, such as a chair leg,
+fell inside the sector, left it when the robot turned slightly, and came
+back when the robot turned toward the next breadcrumb. Each exit counted as
+``way clear'', so the robot resumed and stopped again. The old detour aimed
+at one fixed point 0.6\,m to the side and was limited to two per leg, after
+which the robot only waited.
+
+\paragraph{The short back-up.}
+The Create~3 base limits how far it reverses, because it has no cliff
+sensors at the back. The limit is lifted only by setting the
+\texttt{motion\_control} parameter \texttt{safety\_override} to
+\texttt{backup\_only}.
+
+\paragraph{Lidar dropouts.}
+During both dropouts the TF and odometry messages kept arriving, so the
+network link was up and only the lidar data was missing. The tour runner
+paused its checks, but the reactive controller kept steering on the last
+scan it had received, since it only checked once at start-up that a scan
+had arrived.
+
+\subsection{Changes}
+
+\subsubsection{Lane-based blocked check}
+
+The follower now receives every lidar return within 2\,m as a point
+$(x, y)$ in the robot frame ($x$ ahead, $y$ left), instead of four sector
+minimums. For a direction $\theta$ (toward the next breadcrumb at least
+0.3\,m away), each point is split into a distance along the direction and
+a distance across it:
+\begin{align*}
+  a &= x\cos\theta + y\sin\theta, &
+  l &= -x\sin\theta + y\cos\theta .
+\end{align*}
+The lane clearance is the smallest $a \ge 0$ over the points with
+$|l| < w$, where $w = 0.3$\,m is the robot radius (0.17\,m) plus a margin.
+The path is blocked when the clearance is below 0.5\,m. Anything the
+robot's body would touch now counts, not only what is straight ahead
+(Figure~\ref{fig:lane}).
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[scale=2.2]
+  % old cone
+  \fill[red!12] (0,0) -- (20:0.5) arc (20:-20:0.5) -- cycle;
+  \draw[red!70, dashed] (0,0) -- (20:0.5) (0,0) -- (-20:0.5);
+  % new lane
+  \fill[blue!10] (0,-0.3) rectangle (0.5,0.3);
+  \draw[blue!70] (0,-0.3) rectangle (0.5,0.3);
+  % robot
+  \draw[thick] (0,0) circle (0.17);
+  \draw[->, thick] (0,0) -- (0.25,0);
+  % obstacle missed by the cone
+  \fill[black] (0.4,0.2) circle (0.03);
+  \node[right, font=\small] at (0.43,0.2) {chair leg};
+  \node[font=\small, blue!70!black] at (0.25,0.42) {lane, $|l| < 0.3$\,m};
+  \node[font=\small, red!70!black] at (0.62,-0.12) {old $\pm20^\circ$ cone};
+  \draw[<->] (0,-0.4) -- (0.5,-0.4) node[midway, below, font=\small]
+    {0.5\,m};
+\end{tikzpicture}
+\caption{Old cone and new lane, robot frame. A chair leg 0.4\,m ahead
+and 0.2\,m to the side is outside the cone but in the robot's way.}
+\label{fig:lane}
+\end{figure}
+
+\subsubsection{Hysteresis on resuming}
+
+After stopping, the robot resumes only when the lane has been clear out to
+$0.5 + 0.15 = 0.65$\,m for 1\,s. Something sitting right at the 0.5\,m limit
+can no longer toggle the state on every scan.
+
+\subsubsection{Steering around the obstacle}
+
+The follower still waits first, because the most common obstacle on a tour
+is a person who will step aside. It starts a detour when either
+\begin{itemize}
+  \item the lane has stayed blocked for 5\,s (was 10\,s), or
+  \item the robot is blocked again within 10\,s of resuming, so the same
+        obstacle is not waited for twice.
+\end{itemize}
+During a detour the robot aims at the breadcrumb four steps (about 1\,m)
+further along, never past the next stop. If an obstacle sits on that
+breadcrumb, the target moves further along. Each cycle, the follower checks
+candidate headings every $5^\circ$ around the robot and picks the one
+closest to the target whose lane is clear for 0.6\,m (0.35\,m if nothing
+better is open). Headings on the other side from the first choice cost an
+extra $30^\circ$, so the robot keeps going around the same way instead of
+turning back and forth. The detour ends as soon as the straight lane to the
+target breadcrumb is clear, and the tour continues from that breadcrumb.
+If no heading is open, or the detour has lasted 30\,s, the robot stops and
+returns to the blocked state, so it waits and tries again instead of
+wandering off. The limit of two detours per leg was removed.
+
+\subsubsection{Bump recovery and bump memory}
+
+The controller's highest-priority behavior now handles a bump in three
+phases: stop for 3\,s, reverse 0.3048\,m (1\,ft) at 0.1\,m/s, then hand
+control back. Reversing ends early if the Create~3 reports a
+\texttt{BACKUP\_LIMIT} hazard, or after three times the expected time if the
+wheels slip. A cliff or wheel drop still stops the robot, even while
+reversing. The launch file now also tries to set \texttt{safety\_override}
+to \texttt{backup\_only}.
+
+The tour runner records the spot just in front of the bumper (0.25\,m
+ahead, three points across 0.24\,m) in the odometry frame and adds it to
+the obstacle points for 60\,s. The follower then steers around obstacles
+the lidar cannot see, such as a low chair rail, instead of driving into
+them again.
+
+\subsubsection{Stop on stale lidar data}
+
+A new controller behavior, \texttt{no\_scan}, sits just below teleop. When
+no scan has arrived for 1\,s it stops the robot and logs
+\texttt{No /scan for X s; stopped}. Driving resumes as soon as scans
+return. Keyboard control still works during a dropout.
+
+\subsubsection{Tour tuning for the demo}
+
+\begin{itemize}
+  \item Top speed on the tour: 0.10 to 0.12\,m/s.
+  \item Pause at each stop: 10 to 5\,s.
+  \item A ``quack quack'' chime when the tour starts. It is sent once the
+        robot's speaker topic has a subscriber, because a message
+        published before discovery finishes is lost.
+\end{itemize}
+
+\subsection{Parameters}
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Node & Parameter & Default & Meaning \\
+\midrule
+runner & \texttt{half\_width} & 0.3\,m & half the lane the robot needs \\
+runner & \texttt{block\_distance} & 0.5\,m & stop when the lane is shorter \\
+runner & \texttt{release\_margin} & 0.15\,m & extra room needed to resume \\
+runner & \texttt{detour\_after} & 5\,s & wait before going around \\
+runner & \texttt{reblock\_window} & 10\,s & blocked again this soon: go
+         around \\
+runner & \texttt{detour\_ahead} & 4 & breadcrumbs to the rejoin point \\
+runner & \texttt{detour\_lookahead} & 0.6\,m & open lane wanted while going
+         around \\
+runner & \texttt{detour\_timeout} & 30\,s & then wait and try again \\
+runner & \texttt{bump\_memory} & 60\,s & how long a bumped spot counts \\
+runner & \texttt{max\_speed} & 0.12\,m/s & top speed on the tour \\
+runner & \texttt{pause\_duration} & 5\,s & pause at each stop \\
+controller & \texttt{bump\_wait} & 3\,s & stop after a bump \\
+controller & \texttt{bump\_backup} & 0.3048\,m & reverse distance
+             (0 = plain stop) \\
+controller & \texttt{bump\_backup\_speed} & 0.1\,m/s & reverse speed \\
+controller & \texttt{scan\_timeout} & 1.0\,s & stop when scans are older \\
+\bottomrule
+\end{tabular}
+\caption{New and changed parameters. Removed: \texttt{detour\_offset},
+\texttt{max\_detours}, \texttt{detour\_block\_distance}.}
+\end{table}
+
+\subsection{Testing}
+
+The follower and perception code have no ROS imports, so they are tested
+with plain \texttt{pytest}. All 69 tests pass. Fourteen new recovery tests
+cover the lane check, hysteresis, choice of side, sticking to one side,
+going around without a second wait, rejoining, never passing a stop, a
+blocked rejoin point, and being boxed in. Three of them drive the follower
+in a kinematic simulation at 10\,Hz along a straight 4\,m leg
+(Table~\ref{tab:sim}). The chair is a 0.45\,m square outline.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}lrrrl@{}}
+\toprule
+Scenario & Time & Max sideways & Closest to bumper & Events \\
+\midrule
+Chair centred on the path & 52.0\,s & 0.54\,m & 0.13\,m &
+  blocked, detour, resumed, done \\
+Chair 0.25\,m off the path & 46.9\,s & 0.29\,m & 0.13\,m &
+  blocked, detour, resumed, done \\
+Two chairs, 0.75\,m gap & 38.7\,s & 0.00\,m & 0.21\,m & done \\
+\bottomrule
+\end{tabular}
+\caption{Simulated legs. ``Closest to bumper'' is the closest obstacle
+point to the robot's centre minus its 0.17\,m radius. Each blocked run
+includes the 5\,s wait.}
+\label{tab:sim}
+\end{table}
+
+The simulation does not model lidar occlusion, sensor noise, or wheel slip,
+so the changes were also tested on the robot later on Dec 8; obstacle
+steering worked there.
+
+\subsection{Limitations and future work}
+
+\begin{itemize}
+  \item The detour is local: it only sees what the lidar sees now (plus
+        remembered bumps). A dead end larger than the lidar range, or a
+        blocked doorway, needs a global planner such as A* on the
+        occupancy map, which is the stretch goal.
+  \item The robot cannot tell a person from a chair, so it always waits
+        5\,s before going around.
+  \item Reversing is blind: nothing senses what is behind the robot.
+  \item The back-up limit is lifted through
+        \texttt{/\_do\_not\_use/motion\_control}; if that name changes on
+        another robot, the back-up falls back to a few centimetres.
+  \item The reactive controller's escape and avoid behaviors (1\,ft) are
+        still underneath as a safety net and can briefly take over during a
+        tight detour.
+\end{itemize}
+
+\subsection{Talking points}
+
+\begin{itemize}
+  \item ``The old check looked through a cone narrower than the robot, so
+        a chair at the edge kept appearing and disappearing. Now it checks
+        a lane as wide as the robot.''
+  \item ``It waits first, because people move. If the obstacle is still
+        there after 5 seconds, it steers around it and rejoins the tour.''
+  \item ``If it bumps into something the lidar cannot see, it remembers
+        the spot and steers around it next time.''
+  \item ``If the lidar goes quiet, the robot stops instead of driving
+        blind.''
+\end{itemize}
+
+\section{Next}
+
+\begin{enumerate}
+  \item Map centring and the RViz tour view on the robot.
+  \item Tape-measure one or two stops for true accuracy.
+  \item Two cold-start demo rehearsals and a video of one run.
+  \item Backtracking to find a lost group (optional, last).
+\end{enumerate}
+
+\end{document}

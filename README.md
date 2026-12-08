@@ -531,8 +531,8 @@ tone (no waveform or filter). To turn the chimes off: `-p chimes:=false`.
 6. **Robot backs away by itself after a bump** — reflexes are still on:
 
 ```bash
-   ros2 param get /motion_control reflexes_enabled
-   ros2 param set /motion_control reflexes_enabled false
+   ros2 param get /_do_not_use/motion_control reflexes_enabled
+   ros2 param set /_do_not_use/motion_control reflexes_enabled false
 ```
 
 7. **Robot stops at dark floor tape** — Ctrl+C, then
@@ -540,12 +540,13 @@ tone (no waveform or filter). To turn the chimes off: `-p chimes:=false`.
 8. **Too fast or too slow** — Ctrl+C, then
    `ros2 launch proj1 robot.launch.py forward_speed:=0.08 turn_speed:=0.4`
 9. **`could not disable Create 3 reflexes: Node not found`** about two
-   minutes after launch: on these robots the Create 3 sits behind a relay
-   (`create3_repub`), so its `motion_control` node is not visible from the
-   desktop and the reflexes stay on. Effect: after a bump the robot backs up
-   briefly on its own, then the controller's bump recovery (wait 3 s, back
-   up 1 ft) takes over. Tours still
-   finish. Known issue, not fixed.
+   minutes after launch: on these robots the Create 3 nodes sit under
+   `/_do_not_use` behind a relay (`create3_repub`), and the launch uses
+   `/_do_not_use/motion_control` (fixed Dec 8). If this still appears, list
+   the node's real name with `ros2 node list | grep motion_control` and use
+   it in the commands in 6. Until then the robot backs up briefly on its
+   own after a bump, then the controller's bump recovery (wait 3 s, back up
+   1 ft) takes over. Tours still finish.
 10. **Mapper warns `Robot odom pose (...) is outside the map grid`**: the
     map is 20 m x 20 m, centred on where the robot was when the launch
     started. The robot has driven more than 10 m from there. Restart the
@@ -558,10 +559,10 @@ tone (no waveform or filter). To turn the chimes off: `-p chimes:=false`.
     session without moving the robot by hand; record it again.
 12. **After a bump the robot backs up only a few cm** (controller logs
     `Create 3 backup limit after 0.05 m`): the Create 3 refuses to reverse
-    further because it has no cliff sensors at the back. The launch tries to
-    lift that, but on these robots it cannot reach `motion_control` (see
-    9). Try from Terminal 1 (on the robot):
-    `ros2 param set /motion_control safety_override backup_only`. If that
+    further because it has no cliff sensors at the back. The launch lifts that
+    by setting `safety_override` to `backup_only` (worked Dec 8: 0.31 m
+    back-up). If it did not, see 9, or try:
+    `ros2 param set /_do_not_use/motion_control safety_override backup_only`. If that
     fails too, nothing breaks: the runner still steers around the bumped
     spot, it just has less room to turn.
 13. **Controller logs `No /scan for 2.3 s; stopped`**: the lidar went quiet,

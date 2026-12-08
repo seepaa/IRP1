@@ -48,9 +48,10 @@ Last updated Dec 7, 2026.
 
 ### 4. Pure logic in plain Python, ROS nodes as thin wrappers
 
-- **Choice:** `tour.py`, `go_to_point.py` and `tour_follower.py` have no ROS
-  imports and are covered by pytest tests (24 tests). The nodes only move
-  data between ROS and these functions.
+- **Choice:** `tour.py`, `go_to_point.py`, `tour_follower.py`,
+  `perception.py` and `chimes.py` have no ROS imports and are covered by
+  pytest tests (60 tests). The nodes only move data between ROS and these
+  functions.
 - **Why:** the logic can be tested in seconds on any laptop, without a robot
   or a simulator; the code-quality rubric rewards separation of concerns.
 - **Poster:** Approach details (software quality), Appendices.

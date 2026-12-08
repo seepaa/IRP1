@@ -35,16 +35,18 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 # Same retry loop as simulation.launch.py. The Create 3 turns its reflexes
-# back on at every reboot, so this has to run on every launch.
+# back on at every reboot, so this has to run on every launch. On the
+# TurtleBot 4 the Create 3 nodes sit under /_do_not_use (create3_repub
+# relays their topics), so plain /motion_control is "Node not found".
 DISABLE_REFLEXES_SCRIPT = """
 for i in $(seq 1 60); do
-  out=$(ros2 param set /motion_control reflexes_enabled false 2>&1)
+  out=$(ros2 param set /_do_not_use/motion_control reflexes_enabled false 2>&1)
   case "$out" in
     *successful*)
       echo "[proj1] Create 3 reflexes disabled"
       # Let the bump recovery reverse a full foot; by default the Create 3
       # only backs up a few cm (no cliff sensors at the back).
-      ros2 param set /motion_control safety_override backup_only
+      ros2 param set /_do_not_use/motion_control safety_override backup_only
       exit 0 ;;
   esac
   sleep 2

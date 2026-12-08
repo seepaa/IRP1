@@ -44,6 +44,7 @@ Visualization Manager:
         Value: /scan
         Depth: 5
         Durability Policy: Volatile
+        Filter size: 50
         History Policy: Keep Last
         Reliability Policy: Best Effort
       Style: Points

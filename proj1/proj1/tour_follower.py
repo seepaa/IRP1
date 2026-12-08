@@ -11,15 +11,24 @@ The follower is a small state machine:
 * FOLLOWING: drive to breadcrumbs in order with ``go_to_point``. A stop's
   breadcrumb uses the tighter ``stop_tolerance``.
 * PAUSED: reached a stop; hold still for ``pause_duration`` seconds.
-* BLOCKED: something (usually a person) is within ``block_distance``
-  straight ahead. Stop and wait. Resume once the way has been clear for
-  ``clear_time`` seconds.
-* DETOUR: still blocked after ``detour_after`` seconds. Drive around: aim
-  for a point ``detour_offset`` to the side with more room, beside the
-  breadcrumb ``detour_ahead`` steps further along, then rejoin the path. At
-  most ``max_detours`` per leg (reset at each stop); after that, keep
-  waiting. During a detour only ``detour_block_distance`` counts as
-  blocked, because the robot is passing the person on purpose.
+* BLOCKED: something is within ``block_distance`` in the robot's lane:
+  the strip ``half_width`` either side of the line to the next breadcrumb,
+  so anything the robot's body would hit counts, not just what is dead
+  ahead. Stop and wait, since it is usually a person who will move. Resume
+  once the lane has been clear out to ``block_distance + release_margin``
+  for ``clear_time`` seconds (the margin stops it flickering between
+  blocked and clear when something sits right at the limit).
+* DETOUR: still blocked after ``detour_after`` seconds (a chair will not
+  move), or blocked again within ``reblock_window`` seconds of resuming
+  (no point waiting twice for the same thing). Steer around it: aim at the
+  breadcrumb ``detour_ahead`` steps along (moved further on if something
+  sits on it, never past the next stop) and drive along the open lane
+  closest to that direction (``proj1.perception.free_heading``), sticking
+  to the side it first chose. As soon as the straight lane to that
+  breadcrumb is open, rejoin the tour there. If it is boxed in, or still
+  going around after ``detour_timeout`` seconds, it stops and goes back to
+  BLOCKED, so it waits ``detour_after`` and tries again rather than
+  wandering off.
 * WAITING: nobody has been on the path behind for ``party_absent_after``
   seconds while driving between stops. Stop until someone has been back on
   the path for ``party_resume_after`` seconds (so a person lingering at the
@@ -34,10 +43,12 @@ a finite number means someone is following, ``inf`` means nobody, and None
 means unknown (no scan, or not yet far enough into the tour), which never
 makes the robot wait.
 
-The blocked check needs a ``ScanSummary`` (see ``proj1.perception``); with
-no scan, the follower behaves as if the way is always clear. The tour
-runner stops early (``block_distance``, 0.5 m), so the controller's own
-escape and avoid (1 ft) stay as the safety net underneath.
+The blocked check needs ``obstacles``: lidar returns (plus anything the
+runner remembers bumping into) as (x, y) points in the robot frame, x
+ahead and y left. With None, the follower behaves as if the way is always
+clear. The tour runner stops early (``block_distance``, 0.5 m), so the
+controller's own escape and avoid (1 ft) stay as the safety net
+underneath.
 
 If obstacle avoidance pushes the robot off the path, the follower skips
 ahead to a closer breadcrumb within ``skip_window``, but never past the next
@@ -56,6 +67,9 @@ import math
 from proj1.go_to_point import go_to_point
 from proj1.go_to_point import GoToPointConfig
 from proj1.go_to_point import NavCommand
+from proj1.perception import free_heading
+from proj1.perception import lane_clearance
+from proj1.perception import wrap
 from proj1.tour import Point
 
 
@@ -90,17 +104,19 @@ class FollowerConfig:
 
     crumb_tolerance: float = 0.15    # m, reach distance for breadcrumbs
     stop_tolerance: float = 0.10     # m, reach distance for stops
-    pause_duration: float = 10.0     # s, time spent at each stop
+    pause_duration: float = 5.0      # s, time spent at each stop
     skip_window: int = 4             # breadcrumbs looked ahead when off path
+    half_width: float = 0.3          # m, robot radius (0.17) plus margin
     block_distance: float = 0.5      # m, stop when something is this close
+    release_margin: float = 0.15     # m, extra room needed to resume
     clear_time: float = 1.0          # s, way must stay clear this long
-    detour_after: float = 10.0       # s blocked before driving around
-    detour_offset: float = 0.6       # m to the side of the path
+    detour_after: float = 5.0        # s blocked before driving around
+    reblock_window: float = 10.0     # s; blocked again this soon: go around
     detour_ahead: int = 4            # breadcrumbs past the blockage
-    max_detours: int = 2             # per leg between stops
-    # While driving around, the person is still close by on purpose, so
-    # only something much closer counts as blocked.
-    detour_block_distance: float = 0.3   # m
+    detour_lookahead: float = 0.6    # m of open lane needed to drive on
+    detour_min_lookahead: float = 0.35   # m, accepted when nothing better
+    detour_rejoin: float = 1.0       # m of open lane to the rejoin crumb
+    detour_timeout: float = 30.0     # s going around before waiting again
     party_absent_after: float = 3.0      # s nobody behind before waiting
     party_resume_after: float = 1.0      # s someone back before resuming
     party_give_up_after: float = 20.0    # s waiting before carrying on
@@ -136,8 +152,11 @@ class TourFollower:
         self.pause_end = None
         self.blocked_since = None
         self.clear_since = None
-        self.detour_target = None
-        self.detours_used = 0
+        self.resumed_at = None      # when the robot last drove on
+        self.detour_goal = None     # breadcrumb index to rejoin at
+        self.detour_since = None
+        self.detour_side = 0        # +1 going round on the left, -1 right
+        self.detours_used = 0       # this leg, for the log
         self.group_seen = None      # last time someone was following
         self.waiting_since = None
         self.back_since = None      # while waiting: someone back since
@@ -145,12 +164,12 @@ class TourFollower:
         self.state = (FollowState.FOLLOWING if self.crumbs
                       else FollowState.DONE)
 
-    def step(self, pose, now, scan=None, group=None):
+    def step(self, pose, now, obstacles=None, group=None):
         """
         Return the FollowStep for the robot at ``pose`` at time ``now``.
 
-        ``scan`` is an optional ScanSummary in the robot frame. Without it
-        the blocked check is skipped. ``group`` is the distance to the
+        ``obstacles`` is a list of (x, y) points in the robot frame (x
+        ahead, y left), or None to skip the blocked check. ``group`` is the distance to the
         closest person on the path behind (``inf`` for nobody, None for
         unknown); None skips the party check.
         """
@@ -170,16 +189,15 @@ class TourFollower:
         if self.state is not FollowState.FOLLOWING:
             # Blocked or detouring: the group may bunch up or spread out.
             self.group_seen = now
-        limit = (self.config.detour_block_distance
-                 if self.state is FollowState.DETOUR
-                 else self.config.block_distance)
-        blocked = scan is not None and scan.front < limit
         if self.state is FollowState.BLOCKED:
-            return self._wait_blocked(pose, now, scan, blocked)
-        if blocked:
-            return self._start_blocked(now)
+            return self._wait_blocked(pose, now, obstacles)
         if self.state is FollowState.DETOUR:
-            return self._drive_detour(pose, now)
+            return self._drive_detour(pose, now, obstacles)
+        if obstacles is not None:
+            self._skip_ahead(pose)
+            if (self._clearance(pose, obstacles, self.index)
+                    < self.config.block_distance):
+                return self._start_blocked(pose, now, obstacles)
         if self._group_left_behind(now, group):
             self.state = FollowState.WAITING
             self.waiting_since = now
@@ -234,61 +252,129 @@ class TourFollower:
             step.event = event
         return step
 
-    def _start_blocked(self, now):
-        """Stop for something in the way."""
+    def _goal_angle(self, pose, index):
+        """
+        Return angle (robot frame) and distance to a crumb 0.3 m or more on.
+
+        Breadcrumbs closer than that (often the one being reached) give a
+        jumpy direction, so look further along, but never past a stop.
+        """
+        last = self._next_stop_index()
+        i = index
+        while i < last and _distance(pose, self.crumbs[i]) < 0.3:
+            i += 1
+        target = self.crumbs[i]
+        heading = math.atan2(target.y - pose.y, target.x - pose.x)
+        return wrap(heading - pose.yaw), _distance(pose, target)
+
+    def lane_ahead(self, pose, obstacles):
+        """Open distance (m) in the robot's lane toward the next crumb."""
+        return self._clearance(pose, obstacles, self.index)
+
+    def _clearance(self, pose, obstacles, index):
+        """Open distance in the robot's lane toward breadcrumb ``index``."""
+        angle, _ = self._goal_angle(pose, index)
+        return lane_clearance(obstacles, angle, self.config.half_width)
+
+    def _start_blocked(self, pose, now, obstacles):
+        """Stop for something in the way, or go around if it is back."""
+        if (self.resumed_at is not None
+                and now - self.resumed_at < self.config.reblock_window):
+            return self._start_detour(pose, now, obstacles)
         self.state = FollowState.BLOCKED
         self.blocked_since = now
         self.clear_since = None
         return FollowStep(STOPPED, TourEvent.BLOCKED)
 
-    def _wait_blocked(self, pose, now, scan, blocked):
+    def _resume(self, pose, now):
+        """Drive on along the breadcrumbs, reporting RESUMED."""
+        self.state = FollowState.FOLLOWING
+        self.resumed_at = now
+        step = self._follow(pose, now)
+        if step.event is TourEvent.NONE:
+            step.event = TourEvent.RESUMED
+        return step
+
+    def _wait_blocked(self, pose, now, obstacles):
         """Wait while blocked; resume when clear, or start a detour."""
-        if not blocked:
+        if obstacles is None:
+            clear = True    # scans stopped: nothing to wait for
+        else:
+            self._skip_ahead(pose)
+            clear = self._clearance(pose, obstacles, self.index) >= (
+                self.config.block_distance + self.config.release_margin)
+        if clear:
             if self.clear_since is None:
                 self.clear_since = now
             # Require a steady clear spell so a person shifting their
             # weight does not make the robot lurch forward and stop again.
             if now - self.clear_since >= self.config.clear_time:
-                self.state = FollowState.FOLLOWING
-                step = self._follow(pose, now)
-                if step.event is TourEvent.NONE:
-                    step.event = TourEvent.RESUMED
-                return step
+                return self._resume(pose, now)
             return FollowStep(STOPPED)
         self.clear_since = None
-        waited = now - self.blocked_since
-        if (waited >= self.config.detour_after
-                and self.detours_used < self.config.max_detours):
-            self.detours_used += 1
-            self.detour_target = self._detour_point(pose, scan)
-            self.state = FollowState.DETOUR
-            return FollowStep(STOPPED, TourEvent.DETOUR)
+        if now - self.blocked_since >= self.config.detour_after:
+            return self._start_detour(pose, now, obstacles)
         return FollowStep(STOPPED)
 
-    def _detour_point(self, pose, scan):
-        """Return a point beside the path ahead, on the side with more room."""
-        side = 1.0 if scan.left >= scan.right else -1.0   # +1 = left
-        ahead = min(self.index + self.config.detour_ahead,
-                    self._next_stop_index())
-        base = self.crumbs[ahead]
-        # Offset perpendicular to the robot's heading.
-        return Point(
-            base.x - side * self.config.detour_offset * math.sin(pose.yaw),
-            base.y + side * self.config.detour_offset * math.cos(pose.yaw))
-
-    def _drive_detour(self, pose, now):
-        """Steer to the detour point, then rejoin the path."""
-        command = go_to_point(pose, self.detour_target,
-                              self.config.crumb_tolerance,
-                              self.config.steering)
-        if not command.reached:
-            return FollowStep(command)
-        self.detour_target = None
-        self.state = FollowState.FOLLOWING
-        step = self._follow(pose, now)   # skip-ahead picks the rejoin point
+    def _start_detour(self, pose, now, obstacles):
+        """Begin steering around whatever is in the way."""
+        self.detours_used += 1
+        self.detour_goal = min(self.index + self.config.detour_ahead,
+                               self._next_stop_index())
+        self.detour_since = now
+        self.detour_side = 0
+        self.state = FollowState.DETOUR
+        step = self._drive_detour(pose, now, obstacles)
         if step.event is TourEvent.NONE:
-            step.event = TourEvent.RESUMED
+            step.event = TourEvent.DETOUR
         return step
+
+    def _goal_occupied(self, pose, obstacles):
+        """Return True if something sits on the detour's rejoin crumb."""
+        goal = self.crumbs[self.detour_goal]
+        c, s = math.cos(pose.yaw), math.sin(pose.yaw)
+        dx, dy = goal.x - pose.x, goal.y - pose.y
+        gx, gy = dx * c + dy * s, -dx * s + dy * c     # robot frame
+        return any(math.hypot(x - gx, y - gy) < self.config.half_width
+                   for x, y in obstacles)
+
+    def _drive_detour(self, pose, now, obstacles):
+        """Steer along the open lane nearest the rejoin crumb."""
+        if obstacles is None:
+            self.index = self.detour_goal   # scans stopped: just rejoin
+            return self._resume(pose, now)
+        # Something on the rejoin crumb itself: aim further along.
+        last = self._next_stop_index()
+        while self.detour_goal < last and self._goal_occupied(pose, obstacles):
+            self.detour_goal += 1
+        goal_angle, goal_distance = self._goal_angle(pose, self.detour_goal)
+        open_to_goal = lane_clearance(
+            obstacles, goal_angle, self.config.half_width)
+        if (goal_distance <= 2.0 * self.config.crumb_tolerance
+                or open_to_goal >= min(goal_distance,
+                                       self.config.detour_rejoin)):
+            # Straight line to the rejoin crumb is open: back on the tour.
+            self.index = max(self.index, self.detour_goal)
+            return self._resume(pose, now)
+        if now - self.detour_since > self.config.detour_timeout:
+            self.resumed_at = None
+            return self._start_blocked(pose, now, obstacles)
+        heading = None
+        for length in (self.config.detour_lookahead,
+                       self.config.detour_min_lookahead):
+            heading = free_heading(obstacles, goal_angle, length,
+                                   self.config.half_width, self.detour_side)
+            if heading is not None:
+                break
+        if heading is None:
+            return FollowStep(STOPPED)      # boxed in: hold until timeout
+        if not self.detour_side and abs(wrap(heading - goal_angle)) > 0.05:
+            self.detour_side = 1 if wrap(heading - goal_angle) > 0 else -1
+        # Steer at a point 1 m out along the chosen lane.
+        world = pose.yaw + heading
+        aim = Point(pose.x + math.cos(world), pose.y + math.sin(world))
+        command = go_to_point(pose, aim, 0.0, self.config.steering)
+        return FollowStep(command)
 
     def _next_stop_index(self):
         """Index of the next stop's breadcrumb, or the last breadcrumb."""

@@ -20,15 +20,20 @@ carried back to the mark. Older tours are in plain ``odom``, which resets
 when the robot reboots, so those only work in the session they were
 recorded in.
 
-Recovery (``recover_blocked``, on by default): the node summarizes each
-lidar scan into front, left, right and rear distances (``proj1.perception``)
-and passes it to the follower, which stops for something within
-``block_distance`` ahead, resumes when it has been clear for ``clear_time``,
-and drives around it after ``detour_after`` seconds. Every blocked, detour
-and resume event is logged and appended to ``events_path`` (CSV), for the
-failure table. If no scan has arrived for ``scan_timeout`` seconds the
-follower gets no scan and keeps driving; the controller's escape and avoid
-stay as the safety net underneath.
+Recovery (``recover_blocked``, on by default): the node turns each lidar
+scan into points in the robot frame (``proj1.perception.scan_points``) and
+passes them to the follower, which stops for something within
+``block_distance`` in the robot's lane, resumes when the lane has been
+clear for ``clear_time``, and steers around it after ``detour_after``
+seconds (see ``proj1.tour_follower``). Bumps are remembered: the spot just
+in front of the bumper is added to the points for ``bump_memory``
+seconds, so after the controller backs away the follower steers around
+something the lidar cannot see (for example a low chair rail) instead of
+driving into it again. Every blocked, detour and resume event is logged
+and appended to ``events_path`` (CSV), for the failure table. If no scan
+has arrived for ``scan_timeout`` seconds the follower gets no points and
+keeps driving; the controller stops the robot when its own scans go
+stale.
 
 Party check (``party_check``, on by default): once the robot has driven
 ``party_distance`` into a leg, each cycle looks for a lidar return on the
@@ -46,21 +51,26 @@ Parameters:
     rate_hz (float, 10.0): control rate.
     crumb_tolerance (float, 0.15): m, reach distance for breadcrumbs.
     stop_tolerance (float, 0.10): m, reach distance for stops.
-    pause_duration (float, 10.0): s, pause at each stop.
+    pause_duration (float, 5.0): s, pause at each stop.
     skip_window (int, 4): breadcrumbs looked ahead when off the path.
-    max_speed (float, 0.1): m/s, forward speed when on course.
+    max_speed (float, 0.12): m/s, forward speed when on course.
     max_turn (float, 0.5): rad/s, turn rate cap.
     turn_gain (float, 1.5): rad/s per rad of heading error.
     max_heading_error_deg (float, 60.0): no forward motion past this.
     recover_blocked (bool, True): stop, wait and detour for blockages.
     events_path (str, '~/tours/events.csv'): recovery event log.
-    block_distance (float, 0.5): m, stop when something is this close ahead.
+    half_width (float, 0.3): m, half the lane the robot needs.
+    block_distance (float, 0.5): m, stop when something is this close in
+        the lane.
+    release_margin (float, 0.15): m more room needed to resume.
     clear_time (float, 1.0): s, way must stay clear this long to resume.
-    detour_after (float, 10.0): s blocked before driving around.
-    detour_offset (float, 0.6): m to the side of the path.
-    detour_ahead (int, 4): breadcrumbs past the blockage to aim for.
-    max_detours (int, 2): detours per leg between stops.
-    detour_block_distance (float, 0.3): m, blocked distance during a detour.
+    detour_after (float, 5.0): s blocked before steering around.
+    reblock_window (float, 10.0): s; blocked again this soon after
+        resuming means steer around at once.
+    detour_ahead (int, 4): breadcrumbs past the blockage to rejoin at.
+    detour_lookahead (float, 0.6): m of open lane wanted while going round.
+    detour_timeout (float, 30.0): s going around before waiting again.
+    bump_memory (float, 60.0): s a bumped spot counts as an obstacle.
     scan_timeout (float, 0.5): s, older scans are ignored.
     front_half_angle_deg (float, 20.0): front sector half width.
     side_min_angle_deg (float, 30.0), side_max_angle_deg (float, 90.0):
@@ -76,8 +86,8 @@ Parameters:
     party_absent_after (float, 3.0): s nobody behind before waiting.
     party_resume_after (float, 1.0): s someone must be back to resume.
     party_give_up_after (float, 20.0): s waiting before carrying on.
-    chimes (bool, True): play the chimes in ``proj1.chimes`` (uh oh,
-        follow me, continuing, tour done).
+    chimes (bool, True): play the chimes in ``proj1.chimes`` (tour
+        start, uh oh, follow me, continuing, tour done).
 
 Subscribes:
     /scan (sensor_msgs/LaserScan): with ``recover_blocked`` or
@@ -92,7 +102,7 @@ Publishes:
 Example::
 
     ros2 run proj1 tour_runner
-    ros2 run proj1 tour_runner --ros-args -p pause_duration:=5.0
+    ros2 run proj1 tour_runner --ros-args -p pause_duration:=10.0
 """
 
 import csv
@@ -104,6 +114,8 @@ from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Twist
 from irobot_create_msgs.msg import AudioNote
 from irobot_create_msgs.msg import AudioNoteVector
+from irobot_create_msgs.msg import HazardDetection
+from irobot_create_msgs.msg import HazardDetectionVector
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -116,11 +128,13 @@ from tf2_ros import TransformException
 from tf2_ros import TransformListener
 
 from proj1.chimes import chime_for_event
+from proj1.chimes import CHIMES
 from proj1.chimes import split_seconds
 from proj1.go_to_point import GoToPointConfig
 from proj1.go_to_point import Pose2D
 from proj1.occupancy_mapper import yaw_from_quaternion
 from proj1.perception import group_distance
+from proj1.perception import scan_points
 from proj1.perception import SectorConfig
 from proj1.perception import summarize_scan
 from proj1.reactive_node import lookup_sensor_transform
@@ -173,18 +187,22 @@ class TourRunner(Node):
             stop_tolerance=self.declare_parameter(
                 'stop_tolerance', 0.10).value,
             pause_duration=self.declare_parameter(
-                'pause_duration', 10.0).value,
+                'pause_duration', 5.0).value,
             skip_window=self.declare_parameter('skip_window', 4).value,
+            half_width=self.declare_parameter('half_width', 0.3).value,
             block_distance=self.declare_parameter(
                 'block_distance', 0.5).value,
+            release_margin=self.declare_parameter(
+                'release_margin', 0.15).value,
             clear_time=self.declare_parameter('clear_time', 1.0).value,
-            detour_after=self.declare_parameter('detour_after', 10.0).value,
-            detour_offset=self.declare_parameter(
-                'detour_offset', 0.6).value,
+            detour_after=self.declare_parameter('detour_after', 5.0).value,
+            reblock_window=self.declare_parameter(
+                'reblock_window', 10.0).value,
             detour_ahead=self.declare_parameter('detour_ahead', 4).value,
-            max_detours=self.declare_parameter('max_detours', 2).value,
-            detour_block_distance=self.declare_parameter(
-                'detour_block_distance', 0.3).value,
+            detour_lookahead=self.declare_parameter(
+                'detour_lookahead', 0.6).value,
+            detour_timeout=self.declare_parameter(
+                'detour_timeout', 30.0).value,
             party_absent_after=self.declare_parameter(
                 'party_absent_after', 3.0).value,
             party_resume_after=self.declare_parameter(
@@ -192,7 +210,7 @@ class TourRunner(Node):
             party_give_up_after=self.declare_parameter(
                 'party_give_up_after', 20.0).value,
             steering=GoToPointConfig(
-                max_speed=self.declare_parameter('max_speed', 0.1).value,
+                max_speed=self.declare_parameter('max_speed', 0.12).value,
                 max_turn=self.declare_parameter('max_turn', 0.5).value,
                 turn_gain=self.declare_parameter('turn_gain', 1.5).value,
                 max_heading_error=math.radians(self.declare_parameter(
@@ -213,6 +231,8 @@ class TourRunner(Node):
         self.log_sectors = self.declare_parameter(
             'log_sectors', False).value
         self.chimes = self.declare_parameter('chimes', True).value
+        self.bump_memory = self.declare_parameter(
+            'bump_memory', 60.0).value                           # s
         # Declared by type so the default can be an empty list.
         blanked_deg = self.declare_parameter(
             'blanked_angles_deg', Parameter.Type.DOUBLE_ARRAY).value or []
@@ -239,6 +259,7 @@ class TourRunner(Node):
         self.start = None   # Pose2D in fixed_frame when the tour started
         self.follower = TourFollower(tour, config)
         self.start_time = None
+        self.start_chime_pending = False
         self.stops = tour.stops
         self.crumbs = tour.breadcrumbs
 
@@ -246,6 +267,10 @@ class TourRunner(Node):
         self.scan = None
         self.scan_time = None
         self.raw_scan = None    # latest LaserScan, for the party check
+        self.points = []        # latest scan as robot-frame (x, y) points
+        self.bumps = []         # (x, y, time) bumped spots in fixed_frame
+        self.bump_pressed = False
+        self.odom_pose = None   # latest pose in fixed_frame
         self.lidar_yaw = None   # lidar mounting angle from TF, cached
 
         self.tf_buffer = Buffer()
@@ -257,6 +282,10 @@ class TourRunner(Node):
             self.create_subscription(
                 LaserScan, '/scan', self.scan_callback,
                 qos_profile_sensor_data)
+        if self.recover_blocked:
+            self.create_subscription(
+                HazardDetectionVector, '/hazard_detection',
+                self.hazard_callback, qos_profile_sensor_data)
         self.create_timer(1.0 / rate, self.control_loop)
         self.drawer = TourDrawer(self)
         self.create_timer(1.0, self.draw)
@@ -309,6 +338,9 @@ class TourRunner(Node):
             msg.ranges, msg.angle_min, msg.angle_increment,
             msg.range_min, msg.range_max, self.lidar_yaw, self.sectors)
         self.raw_scan = msg
+        self.points = scan_points(
+            msg.ranges, msg.angle_min, msg.angle_increment, msg.range_min,
+            msg.range_max, self.lidar_yaw, 2.0, self.sectors.blanked)
         self.scan_time = self.now_seconds()
         if self.log_sectors:
             s = self.scan
@@ -316,6 +348,34 @@ class TourRunner(Node):
                 f'Sectors (m): front {s.front:.2f}, left {s.left:.2f}, '
                 f'right {s.right:.2f}, rear {s.rear:.2f}',
                 throttle_duration_sec=2.0)
+
+    def hazard_callback(self, msg):
+        """Remember where the bumper hit something, once per bump."""
+        pressed = any(d.type == HazardDetection.BUMP for d in msg.detections)
+        if pressed and not self.bump_pressed and self.odom_pose is not None:
+            # A short line across the front of the bumper, in fixed_frame,
+            # so it stays put while the robot backs away and turns.
+            p = self.odom_pose
+            c, s = math.cos(p.yaw), math.sin(p.yaw)
+            now = self.now_seconds()
+            for lateral in (-0.12, 0.0, 0.12):
+                self.bumps.append((p.x + 0.25 * c - lateral * s,
+                                   p.y + 0.25 * s + lateral * c, now))
+            self.get_logger().info('Bump: steering around this spot')
+        self.bump_pressed = pressed
+
+    def obstacles(self, scan, now):
+        """Lidar points plus remembered bumps, robot frame, or None."""
+        if not self.recover_blocked or scan is None:
+            return None
+        self.bumps = [b for b in self.bumps
+                      if now - b[2] <= self.bump_memory]
+        p = self.odom_pose
+        c, s = math.cos(p.yaw), math.sin(p.yaw)
+        bumped = [((bx - p.x) * c + (by - p.y) * s,
+                   -(bx - p.x) * s + (by - p.y) * c)
+                  for bx, by, _ in self.bumps]
+        return self.points + bumped
 
     def fresh_scan(self, now):
         """Return the latest scan summary, or None if it is too old."""
@@ -351,12 +411,16 @@ class TourRunner(Node):
                 'not steering', throttle_duration_sec=5.0)
             return
         now = self.now_seconds()
+        self.odom_pose = pose
         if self.start_time is None:
             self.start_time = now
             self.start = pose
             self.get_logger().info(
                 'Tour started' + (' (relative to this start pose)'
                                   if self.relative_to_start else ''))
+            self.start_chime_pending = self.chimes
+        if self.start_chime_pending:
+            self.play_start_chime(now)
         if self.relative_to_start:
             pose = Pose2D(*to_start_frame(
                 pose.x, pose.y, pose.yaw,
@@ -373,14 +437,15 @@ class TourRunner(Node):
             self.get_logger().info(
                 f'Group behind on path (m): {group:.2f}',
                 throttle_duration_sec=2.0)
-        step = self.follower.step(pose, now, scan, group)
+        obstacles = self.obstacles(scan, now)
+        step = self.follower.step(pose, now, obstacles, group)
         if step.event is TourEvent.ARRIVED_AT_STOP:
             self.record_stop(step.stop, pose)
         elif step.event is TourEvent.TOUR_DONE:
             self.get_logger().info(
                 f'Tour done in {now - self.start_time:.1f} s; parked')
         elif step.event in RECOVERY_EVENTS:
-            self.record_event(step.event, pose, scan)
+            self.record_event(step.event, pose, obstacles)
         self.play_chime(step.event)
 
         msg = Twist()
@@ -388,11 +453,29 @@ class TourRunner(Node):
         msg.angular.z = step.command.angular
         self.nav_pub.publish(msg)
 
+    def play_start_chime(self, now):
+        """
+        Play the tour-start chime once the robot's speaker is listening.
+
+        Waits for a /cmd_audio subscriber, since a chime published before
+        discovery finishes is lost; gives up 5 s after the start.
+        """
+        if self.audio_pub.get_subscription_count() > 0:
+            self.play_notes(CHIMES['follow_me'])   # quack quack
+        elif now - self.start_time < 5.0:
+            return
+        else:
+            self.get_logger().warn('No /cmd_audio subscriber; no start chime')
+        self.start_chime_pending = False
+
     def play_chime(self, event):
         """Play the chime for ``event`` on the robot's speaker, if any."""
         notes = chime_for_event(event) if self.chimes else None
-        if not notes:
-            return
+        if notes:
+            self.play_notes(notes)
+
+    def play_notes(self, notes):
+        """Publish ``notes`` on /cmd_audio, cutting off any chime playing."""
         msg = AudioNoteVector()
         msg.append = False      # cut off any chime still playing
         for note in notes:
@@ -423,15 +506,16 @@ class TourRunner(Node):
                 return stop.name
         return 'end'
 
-    def record_event(self, event, pose, scan):
+    def record_event(self, event, pose, obstacles):
         """Log a recovery event and append it to the events CSV."""
-        front = scan.front if scan is not None else math.inf
+        # Open distance in the robot's lane toward the next breadcrumb.
+        front = (self.follower.lane_ahead(pose, obstacles)
+                 if obstacles is not None else math.inf)
         messages = {
             TourEvent.BLOCKED: f'Path blocked ({front:.2f} m ahead); waiting',
             TourEvent.DETOUR: (
-                f'Still blocked after {self.follower.config.detour_after:.0f}'
-                f' s; detour {self.follower.detours_used} of '
-                f'{self.follower.config.max_detours}'),
+                f'Going around it (detour {self.follower.detours_used} '
+                'this leg)'),
             TourEvent.RESUMED: 'Way clear; resuming the tour',
             TourEvent.WAITING_FOR_GROUP: (
                 'Nobody following for '

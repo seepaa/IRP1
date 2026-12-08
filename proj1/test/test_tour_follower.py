@@ -3,7 +3,6 @@
 import math
 
 from proj1.go_to_point import Pose2D
-from proj1.perception import ScanSummary
 from proj1.tour import Point
 from proj1.tour import Stop
 from proj1.tour import Tour
@@ -112,111 +111,244 @@ def test_skip_ahead_limited_to_window():
 
 
 # --- Recovery: blocked path and detour ------------------------------------
+# Obstacles are (x, y) points in the robot frame: x ahead, y left. With the
+# robot facing +x from the origin, that is also the tour frame.
 
-def scan(front=5.0, left=5.0, right=5.0):
-    """A ScanSummary with the given sector distances (m)."""
-    return ScanSummary(front=front, left=left, right=right)
+def thing(x, y=0.0):
+    """Return a small object (a person's legs) centred at (x, y)."""
+    return [(x + dx, y + dy) for dx in (-0.05, 0.0, 0.05)
+            for dy in (-0.05, 0.0, 0.05)]
 
 
-def test_no_scan_means_never_blocked():
-    """Without a scan the follower keeps driving (old behavior)."""
+def chair(cx, cy, size=0.45, spacing=0.05):
+    """Points on the outline of a square chair seen from above."""
+    n = int(round(size / spacing))
+    half = size / 2.0
+    pts = []
+    for k in range(n + 1):
+        t = -half + k * spacing
+        pts += [(cx + t, cy - half), (cx + t, cy + half),
+                (cx - half, cy + t), (cx + half, cy + t)]
+    return pts
+
+
+def to_robot(pose, world_points):
+    """World points as the robot at ``pose`` sees them."""
+    c, s = math.cos(pose.yaw), math.sin(pose.yaw)
+    return [((x - pose.x) * c + (y - pose.y) * s,
+             -(x - pose.x) * s + (y - pose.y) * c) for x, y in world_points]
+
+
+CLEAR = []
+
+
+def test_no_obstacles_means_never_blocked():
+    """Without points the follower keeps driving (old behavior)."""
     follower = TourFollower(straight_tour(6), CONFIG)
     assert follower.step(at(0.0), 0.0).command.linear > 0.0
+    assert follower.step(at(0.0), 0.1, CLEAR).command.linear > 0.0
 
 
 def test_stops_when_something_is_close_ahead():
     """A person 0.4 m ahead: stop and report BLOCKED."""
     follower = TourFollower(straight_tour(6), CONFIG)
-    step = follower.step(at(0.0), 0.0, scan(front=0.4))
+    step = follower.step(at(0.0), 0.0, thing(0.4))
     assert step.event is TourEvent.BLOCKED
     assert follower.state is FollowState.BLOCKED
     assert step.command.linear == 0.0 and step.command.angular == 0.0
 
 
+def test_something_the_body_would_clip_counts():
+    """
+    Stop for something the robot's body would clip.
+
+    0.4 m ahead and 0.2 m to the side is outside the old 20 degree cone but
+    still in the robot's way.
+    """
+    follower = TourFollower(straight_tour(6), CONFIG)
+    assert follower.step(at(0.0), 0.0, [(0.4, 0.2)]).event is (
+        TourEvent.BLOCKED)
+
+
+def test_things_beside_the_lane_are_ignored():
+    """A table 0.5 m to the side does not stop the tour."""
+    follower = TourFollower(straight_tour(6), CONFIG)
+    step = follower.step(at(0.0), 0.0, thing(0.4, 0.5) + thing(0.4, -0.5))
+    assert follower.state is FollowState.FOLLOWING
+    assert step.command.linear > 0.0
+
+
 def test_resumes_only_after_clear_time():
     """A brief clear gap is not enough; a steady one resumes the tour."""
     follower = TourFollower(straight_tour(6), CONFIG)
-    follower.step(at(0.0), 0.0, scan(front=0.4))
-    follower.step(at(0.0), 1.0, scan())            # clear starts
-    assert follower.step(at(0.0), 1.5, scan()).command.linear == 0.0
-    step = follower.step(at(0.0), 2.0, scan())     # clear for 1.0 s
+    follower.step(at(0.0), 0.0, thing(0.4))
+    follower.step(at(0.0), 1.0, CLEAR)            # clear starts
+    assert follower.step(at(0.0), 1.5, CLEAR).command.linear == 0.0
+    step = follower.step(at(0.0), 2.0, CLEAR)     # clear for 1.0 s
     assert step.event is TourEvent.RESUMED
     assert step.command.linear > 0.0
+
+
+def test_resume_needs_margin_beyond_block_distance():
+    """Something just past 0.5 m does not count as clear (no flicker)."""
+    follower = TourFollower(straight_tour(6), CONFIG)
+    follower.step(at(0.0), 0.0, thing(0.4))
+    follower.step(at(0.0), 1.0, [(0.58, 0.0)])
+    step = follower.step(at(0.0), 3.0, [(0.58, 0.0)])
+    assert follower.state is FollowState.BLOCKED
+    assert step.command.linear == 0.0
 
 
 def test_blocked_again_restarts_clear_timer():
     """Clear, then blocked again, then clear: the 1 s starts over."""
     follower = TourFollower(straight_tour(6), CONFIG)
-    follower.step(at(0.0), 0.0, scan(front=0.4))
-    follower.step(at(0.0), 1.0, scan())
-    follower.step(at(0.0), 1.5, scan(front=0.4))
-    follower.step(at(0.0), 2.0, scan())
-    assert follower.step(at(0.0), 2.5, scan()).command.linear == 0.0
+    follower.step(at(0.0), 0.0, thing(0.4))
+    follower.step(at(0.0), 1.0, CLEAR)
+    follower.step(at(0.0), 1.5, thing(0.4))
+    follower.step(at(0.0), 2.0, CLEAR)
+    assert follower.step(at(0.0), 2.5, CLEAR).command.linear == 0.0
 
 
-def test_detour_after_waiting_goes_to_freer_side():
-    """Blocked for detour_after: detour to the side with more room."""
-    follower = TourFollower(straight_tour(10), CONFIG)
-    follower.step(at(0.0), 0.0, scan(front=0.4, left=0.5, right=3.0))
-    step = follower.step(at(0.0), 10.0,
-                         scan(front=0.4, left=0.5, right=3.0))
+def test_goes_around_after_waiting():
+    """Still blocked after detour_after: turn away to go around."""
+    follower = TourFollower(straight_tour(12), CONFIG)
+    obstacle = chair(0.6, 0.0)
+    follower.step(at(0.0), 0.0, obstacle)
+    assert follower.step(at(0.0), 4.9, obstacle).command.linear == 0.0
+    step = follower.step(at(0.0), 5.0, obstacle)
     assert step.event is TourEvent.DETOUR
     assert follower.state is FollowState.DETOUR
-    target = follower.detour_target
-    assert target.y < 0.0                          # right side (more room)
-    assert target.x > 0.25                         # further along the path
+    assert step.command.angular != 0.0
 
 
-def test_detour_reached_rejoins_path():
-    """At the detour point the follower goes back to the breadcrumbs."""
-    follower = TourFollower(straight_tour(10), CONFIG)
-    follower.step(at(0.0), 0.0, scan(front=0.4, right=3.0))
-    follower.step(at(0.0), 10.0, scan(front=0.4, right=3.0))
-    target = follower.detour_target
-    step = follower.step(at(target.x, target.y), 12.0, scan())
-    assert follower.state is FollowState.FOLLOWING
+def test_goes_to_the_side_with_room():
+    """Wall close on the left: go round on the right."""
+    follower = TourFollower(straight_tour(12), CONFIG)
+    obstacle = chair(0.6, 0.0) + [(x / 10, 0.45) for x in range(0, 15)]
+    follower.step(at(0.0), 0.0, obstacle)
+    step = follower.step(at(0.0), 5.0, obstacle)
+    assert step.command.angular < 0.0              # turning right
+
+
+def test_keeps_to_the_side_it_chose():
+    """A symmetric chair does not make it dither left and right."""
+    follower = TourFollower(straight_tour(12), CONFIG)
+    obstacle = chair(0.7, 0.0)
+    follower.step(at(0.0), 0.0, obstacle)
+    first = follower.step(at(0.0), 5.0, obstacle).command.angular
+    for k in range(1, 10):
+        angular = follower.step(at(0.0), 5.0 + 0.1 * k, obstacle)
+        assert angular.command.angular * first >= 0.0
+
+
+def test_blocked_again_soon_goes_around_without_waiting():
+    """Resumed, then blocked again within reblock_window: no second wait."""
+    follower = TourFollower(straight_tour(12), CONFIG)
+    follower.step(at(0.0), 0.0, thing(0.4))
+    follower.step(at(0.0), 1.0, CLEAR)
+    follower.step(at(0.0), 2.0, CLEAR)                 # resumed
+    step = follower.step(at(0.0), 4.0, chair(0.6, 0.0))
+    assert step.event is TourEvent.DETOUR
+
+
+def test_rejoins_when_the_way_to_the_path_is_open():
+    """Past the obstacle with a clear line to the rejoin crumb: back on."""
+    follower = TourFollower(straight_tour(12), CONFIG)
+    obstacle = chair(0.6, 0.0)
+    follower.step(at(0.0), 0.0, obstacle)
+    follower.step(at(0.0), 5.0, obstacle)
+    goal = follower.detour_goal
+    beside = Pose2D(1.2, -0.5, 0.0)          # just past the chair
+    step = follower.step(beside, 8.0, to_robot(beside, obstacle))
     assert step.event is TourEvent.RESUMED
+    assert follower.state is FollowState.FOLLOWING
+    assert follower.index >= goal
 
 
-def test_max_detours_then_keep_waiting():
-    """After max_detours on one leg, the robot waits instead."""
-    config = FollowerConfig(detour_after=10.0, max_detours=1)
-    follower = TourFollower(straight_tour(10), config)
-    follower.step(at(0.0), 0.0, scan(front=0.4))
-    follower.step(at(0.0), 10.0, scan(front=0.4))        # detour 1
-    follower.step(at(0.0), 11.0, scan(front=0.25))       # blocked again
-    step = follower.step(at(0.0), 30.0, scan(front=0.4))
-    assert follower.state is FollowState.BLOCKED
-    assert step.event is TourEvent.NONE
+def test_rejoin_never_past_next_stop():
+    """The rejoin crumb is the next stop at the furthest."""
+    follower = TourFollower(straight_tour(12, stop_indexes=[3]), CONFIG)
+    follower.step(at(0.0), 0.0, chair(0.6, 0.0))
+    follower.step(at(0.0), 5.0, chair(0.6, 0.0))
+    assert follower.detour_goal == 3
 
 
-def test_detour_never_aims_past_next_stop():
-    """The detour point is beside the next stop at the furthest."""
-    follower = TourFollower(straight_tour(10, stop_indexes=[2]), CONFIG)
-    follower.step(at(0.0), 0.0, scan(front=0.4))
-    follower.step(at(0.0), 10.0, scan(front=0.4))
-    assert math.isclose(follower.detour_target.x, 0.5)   # stop at x=0.5
+def test_rejoin_moves_on_if_something_sits_on_it():
+    """Chair on the rejoin crumb itself: aim at a crumb past it."""
+    follower = TourFollower(straight_tour(16), CONFIG)
+    obstacle = chair(1.0, 0.0)                         # on crumb 4 (x=1.0)
+    follower.index = 1
+    follower.step(at(0.5), 0.0, to_robot(at(0.5), obstacle))
+    follower.step(at(0.5), 5.0, to_robot(at(0.5), obstacle))
+    assert follower.crumbs[follower.detour_goal].x >= 1.5
 
 
-def test_detour_starts_while_person_still_ahead():
-    """The person is still 0.4 m ahead when the detour begins: keep going."""
-    follower = TourFollower(straight_tour(10), CONFIG)
-    room_right = scan(front=0.4, left=0.5, right=3.0)
-    follower.step(at(0.0), 0.0, room_right)
-    follower.step(at(0.0), 10.0, room_right)
-    step = follower.step(at(0.0), 10.1, room_right)
-    assert follower.state is FollowState.DETOUR
-    assert step.command.angular < 0.0            # turning right, around
-
-
-def test_detour_stops_if_someone_steps_right_in_front():
-    """During a detour, something within 0.3 m still stops the robot."""
-    follower = TourFollower(straight_tour(10), CONFIG)
-    follower.step(at(0.0), 0.0, scan(front=0.4))
-    follower.step(at(0.0), 10.0, scan(front=0.4))
-    step = follower.step(at(0.0), 10.1, scan(front=0.25))
+def test_boxed_in_holds_then_waits_again():
+    """Nowhere to go: stay stopped, and after detour_timeout wait again."""
+    follower = TourFollower(straight_tour(12), CONFIG)
+    ring = [(0.32 * math.cos(a / 10), 0.32 * math.sin(a / 10))
+            for a in range(63)]
+    follower.step(at(0.0), 0.0, ring)
+    step = follower.step(at(0.0), 5.0, ring)
+    assert step.command.linear == 0.0 and step.command.angular == 0.0
+    step = follower.step(at(0.0), 36.0, ring)
     assert follower.state is FollowState.BLOCKED
     assert step.event is TourEvent.BLOCKED
+
+
+def drive(follower, world_obstacles, pose, seconds, dt=0.1):
+    """Simulate the robot following commands; return poses and events."""
+    poses, events = [], []
+    t = 0.0
+    while t < seconds and follower.state is not FollowState.DONE:
+        step = follower.step(pose, t, to_robot(pose, world_obstacles))
+        events.append(step.event)
+        v, w = step.command.linear, step.command.angular
+        yaw = pose.yaw + w * dt
+        pose = Pose2D(pose.x + v * math.cos(yaw) * dt,
+                      pose.y + v * math.sin(yaw) * dt, yaw)
+        poses.append(pose)
+        t += dt
+    return poses, events
+
+
+def clearance(poses, world_obstacles):
+    """Closest any obstacle point came to the robot's centre."""
+    return min(math.hypot(p.x - x, p.y - y)
+               for p in poses for x, y in world_obstacles)
+
+
+def test_simulated_chair_on_the_path_is_driven_around():
+    """
+    Drive around a chair in the middle of a 4 m leg.
+
+    End to end: the robot waits, goes round without touching it, and
+    finishes the tour.
+    """
+    follower = TourFollower(straight_tour(17), CONFIG)
+    obstacle = chair(2.0, 0.0)
+    poses, events = drive(follower, obstacle, at(0.0), 120.0)
+    assert follower.state is FollowState.DONE
+    assert TourEvent.DETOUR in events
+    assert clearance(poses, obstacle) > 0.2        # robot radius ~0.17
+
+
+def test_simulated_chair_half_on_the_path():
+    """A chair off to one side, half in the lane: still gets past."""
+    follower = TourFollower(straight_tour(17), CONFIG)
+    obstacle = chair(2.0, 0.25)
+    poses, _ = drive(follower, obstacle, at(0.0), 120.0)
+    assert follower.state is FollowState.DONE
+    assert clearance(poses, obstacle) > 0.2
+
+
+def test_simulated_corridor_between_two_chairs():
+    """Two chairs with a gap the robot fits through: no detour needed."""
+    follower = TourFollower(straight_tour(17), CONFIG)
+    obstacle = chair(2.0, 0.6) + chair(2.0, -0.6)
+    poses, events = drive(follower, obstacle, at(0.0), 120.0)
+    assert follower.state is FollowState.DONE
+    assert TourEvent.BLOCKED not in events
 
 
 # Party check. ``group`` is the distance to someone on the path behind:

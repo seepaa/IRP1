@@ -24,7 +24,8 @@ class Note:
 
 
 CHIMES = {
-    # Someone lagged behind and the robot stopped: "quack quack". Each
+    # Tour starting, or someone lagged behind and the robot stopped:
+    # "quack quack" ("follow me!"). Each
     # quack is a short high note dropping to a lower one ("qua-ack").
     'follow_me': [Note(494, 0.06), Note(370, 0.14),
                   Note(494, 0.06), Note(370, 0.14)],

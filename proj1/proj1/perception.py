@@ -126,3 +126,62 @@ def group_distance(ranges, angle_min, angle_increment, range_min,
                for a, b in zip(path, path[1:])):
             closest = min(closest, r)
     return closest
+
+
+# --- Steering around obstacles -------------------------------------------
+# The follower plans with lidar points in the robot frame (x ahead, y left).
+# A heading is free when a lane as wide as the robot, plus a margin, is
+# empty out to some distance along it.
+
+def scan_points(ranges, angle_min, angle_increment, range_min, range_max,
+                yaw_offset, max_distance, blanked=()):
+    """Return valid returns within ``max_distance`` as robot-frame (x, y)."""
+    points = []
+    for i, r in enumerate(ranges):
+        if not (range_min < r < range_max) or r > max_distance:
+            continue
+        angle = wrap(angle_min + i * angle_increment + yaw_offset)
+        if is_blanked(angle, blanked):
+            continue
+        points.append((r * math.cos(angle), r * math.sin(angle)))
+    return points
+
+
+def lane_clearance(points, heading, half_width):
+    """
+    Return how far the robot can drive along ``heading`` (rad, robot frame).
+
+    That is the distance to the nearest point ahead inside a lane of
+    ``half_width`` either side of the line, or ``inf`` if the lane is empty.
+    """
+    c, s = math.cos(heading), math.sin(heading)
+    nearest = math.inf
+    for x, y in points:
+        along = x * c + y * s
+        if along >= 0.0 and abs(-x * s + y * c) < half_width:
+            nearest = min(nearest, along)
+    return nearest
+
+
+def free_heading(points, goal, length, half_width, prefer_side=0,
+                 side_penalty=math.radians(30), step=math.radians(5)):
+    """
+    Return the open heading closest to ``goal`` (rad), or None if boxed in.
+
+    A heading is open when ``lane_clearance`` along it is at least
+    ``length``. Headings on the other side of ``goal`` from ``prefer_side``
+    (+1 left, -1 right, 0 none) cost ``side_penalty`` extra, so the robot
+    keeps going around an obstacle the way it started instead of dithering.
+    """
+    best, best_cost = None, math.inf
+    n = int(round(2.0 * math.pi / step))
+    for k in range(n):
+        offset = wrap(k * step)
+        heading = wrap(goal + offset)
+        cost = abs(offset)
+        if prefer_side and offset * prefer_side < 0:
+            cost += side_penalty
+        if cost < best_cost and (
+                lane_clearance(points, heading, half_width) >= length):
+            best, best_cost = heading, cost
+    return best

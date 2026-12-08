@@ -40,7 +40,7 @@ Gazebo is involved.
 
 ## Quick start: all five terminals (copy and paste)
 
-These blocks are filled in for `galapagos` (robot 4, `10.194.16.39`). For
+These blocks are filled in for `leatherback` (robot 6, `10.194.16.40`). For
 another robot, run `robot-setup.sh` and use the domain number and
 `ROS_DISCOVERY_SERVER` line it prints instead (the number of `;` before the
 IP equals the robot number). Paste each block into its own new terminal, in
@@ -49,7 +49,7 @@ order. The sections after this one explain every step.
 **Terminal 1, robot (SSH, password `student`):**
 
 ```bash
-ssh student@galapagos.cs.nor.ou.edu
+ssh student@leatherback.cs.nor.ou.edu
 ```
 
 ```bash
@@ -71,8 +71,8 @@ centred on where the robot is when the launch starts.
 
 ```bash
 unset ROS_LOCALHOST_ONLY
-export ROS_DOMAIN_ID=4
-export ROS_DISCOVERY_SERVER=";;;;10.194.16.39:11811;"
+export ROS_DOMAIN_ID=6
+export ROS_DISCOVERY_SERVER=";;;;;;10.194.16.40:11811;"
 export ROS_SUPER_CLIENT=True
 ros2 daemon stop; ros2 daemon start
 source /opt/ros/jazzy/setup.bash
@@ -90,8 +90,8 @@ drive) and while a tour runs.
 
 ```bash
 unset ROS_LOCALHOST_ONLY
-export ROS_DOMAIN_ID=4
-export ROS_DISCOVERY_SERVER=";;;;10.194.16.39:11811;"
+export ROS_DOMAIN_ID=6
+export ROS_DISCOVERY_SERVER=";;;;;;10.194.16.40:11811;"
 export ROS_SUPER_CLIENT=True
 source /opt/ros/jazzy/setup.bash
 source ~/ros2_ws/install/setup.bash
@@ -103,8 +103,8 @@ tape mark with Terminal 3 and press `k` first, then:
 
 ```bash
 unset ROS_LOCALHOST_ONLY
-export ROS_DOMAIN_ID=4
-export ROS_DISCOVERY_SERVER=";;;;10.194.16.39:11811;"
+export ROS_DOMAIN_ID=6
+export ROS_DISCOVERY_SERVER=";;;;;;10.194.16.40:11811;"
 export ROS_SUPER_CLIENT=True
 source /opt/ros/jazzy/setup.bash
 source ~/ros2_ws/install/setup.bash
@@ -123,8 +123,8 @@ ros2 run proj1 tour_runner
 
 ```bash
 unset ROS_LOCALHOST_ONLY
-export ROS_DOMAIN_ID=4
-export ROS_DISCOVERY_SERVER=";;;;10.194.16.39:11811;"
+export ROS_DOMAIN_ID=6
+export ROS_DISCOVERY_SERVER=";;;;;;10.194.16.40:11811;"
 export ROS_SUPER_CLIENT=True
 source /opt/ros/jazzy/setup.bash
 source ~/ros2_ws/install/setup.bash
@@ -141,8 +141,8 @@ time without touching the robot):**
 
 ```bash
 unset ROS_LOCALHOST_ONLY
-export ROS_DOMAIN_ID=4
-export ROS_DISCOVERY_SERVER=";;;;10.194.16.39:11811;"
+export ROS_DOMAIN_ID=6
+export ROS_DISCOVERY_SERVER=";;;;;;10.194.16.40:11811;"
 export ROS_SUPER_CLIENT=True
 source /opt/ros/jazzy/setup.bash
 source ~/ros2_ws/install/setup.bash
@@ -312,7 +312,7 @@ ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -p stamped:=true
 
 Click into this terminal before pressing keys: `i` forward, `j`/`l` turn, `k`
 stop. Each key press takes control for 5 s, then the robot drives itself
-again. A bump still halts the robot. Lower the speeds with `z` and `c` to
+again. A bump still stops the robot (3 s), then it backs up 1 ft. Lower the speeds with `z` and `c` to
 about 0.1 m/s and 0.2 rad/s.
 
 ## Terminal 4: record a tour (desktop)
@@ -365,7 +365,7 @@ ros2 run proj1 tour_runner
 ```
 
 The runner prints `Tour started (relative to this start pose)`, follows the
-breadcrumbs, pauses 10 s at each stop, and parks at the end. To run the tour
+breadcrumbs, pauses 5 s at each stop, and parks at the end. To run the tour
 again, put the robot back on the mark the same way and run the same command;
 the tour is not re-recorded.
 
@@ -373,12 +373,15 @@ Do not use `/reset_pose` for tours. It resets the position but not the
 heading, which rotates the tour. A heading error when placing the robot also
 rotates the whole tour (10 degrees is about 0.5 m sideways at 3 m), so line
 up with the heading strip each time. The controller log in Terminal 2 shows `Behavior: nav` while it
-steers; a bump, escape or avoid still takes over. The runner logs
+steers; a bump, escape or avoid still takes over. After a bump the robot
+stops for 3 s, backs up 1 ft, and the runner steers it back onto the
+breadcrumbs (`bump_wait`, `bump_backup` on the controller;
+`bump_backup:=0.0` restores a plain stop). The runner logs
 `Arrived at stop_1: error X cm` at each stop and appends the same numbers to
 `~/tours/results.csv`. Options, for example:
 
 ```bash
-ros2 run proj1 tour_runner --ros-args -p pause_duration:=5.0 -p max_speed:=0.08
+ros2 run proj1 tour_runner --ros-args -p pause_duration:=10.0 -p max_speed:=0.08
 ```
 
 To test the nav input by hand, without a tour (Ctrl+C to stop; the robot
@@ -390,13 +393,34 @@ ros2 topic pub -r 10 /nav_cmd geometry_msgs/msg/Twist "{linear: {x: 0.05}}"
 
 ### Someone in the way (blocked-path recovery)
 
-On by default. If something is within 0.5 m straight ahead during a tour,
-the runner logs `Path blocked (0.45 m ahead); waiting` and the robot stops.
-When the way has been clear for 1 s it logs `Way clear; resuming the tour`.
-If it is still blocked after 10 s it logs `Still blocked after 10 s; detour
-1 of 2` and drives around on the side with more room, then rejoins the
-path. After 2 detours on one leg it just waits. Every event is appended to
-`~/tours/events.csv`.
+On by default. The runner watches the robot's *lane*: a strip 0.3 m either
+side of the line to the next breadcrumb, so anything the robot's body would
+hit counts, not only what is dead ahead.
+
+1. Something within 0.5 m in the lane: it logs `Path blocked (0.45 m
+   ahead); waiting` and stops (people usually step aside).
+2. Lane clear out to 0.65 m for 1 s: `Way clear; resuming the tour`. The
+   extra 0.15 m stops it flickering between blocked and clear when
+   something sits right at the limit.
+3. Still blocked after 5 s (a chair will not move), or blocked again
+   within 10 s of resuming: `Going around it (detour 1 this leg)`. It aims
+   at the breadcrumb about 1 m further along (moved further on if something
+   sits on it, never past the next stop) and drives along the open lane
+   closest to that direction, keeping to the side it first picked. As soon
+   as the straight line to that breadcrumb is open it rejoins the tour
+   (`Way clear; resuming the tour`).
+4. Boxed in, or still going around after 30 s: it stops and goes back to
+   step 1, so it waits and tries again rather than wandering off.
+
+Bumps: the controller stops for 3 s and backs up 1 ft, and the runner
+remembers the spot it hit for 60 s (`Bump: steering around this spot`), so
+it steers around things the lidar cannot see instead of hitting them again.
+
+Every event is appended to `~/tours/events.csv`. Options: `half_width`
+(0.3 m), `block_distance` (0.5 m), `release_margin` (0.15 m),
+`detour_after` (5 s), `reblock_window` (10 s), `detour_ahead` (4
+breadcrumbs), `detour_timeout` (30 s), `bump_memory` (60 s). Narrow
+doorways: lower `half_width` (not below 0.2, the robot is 0.34 m wide).
 
 To see what the lidar sectors read (for example, whether the tower posts
 show up behind the robot with nobody there):
@@ -434,6 +458,7 @@ The tour runner plays short tunes on the Create 3 speaker (`/cmd_audio`):
 
 | When | Sound |
 |---|---|
+| Tour starts | "quack quack" (follow me!) |
 | Path blocked | "uh oh" (two falling notes) |
 | Someone lagged behind, robot waits | "uh oh", then "quack quack" |
 | Group caught up, tour continues | quick happy rise |
@@ -518,7 +543,8 @@ tone (no waveform or filter). To turn the chimes off: `-p chimes:=false`.
    minutes after launch: on these robots the Create 3 sits behind a relay
    (`create3_repub`), so its `motion_control` node is not visible from the
    desktop and the reflexes stay on. Effect: after a bump the robot backs up
-   briefly on its own, then the controller's `halt` takes over. Tours still
+   briefly on its own, then the controller's bump recovery (wait 3 s, back
+   up 1 ft) takes over. Tours still
    finish. Known issue, not fixed.
 10. **Mapper warns `Robot odom pose (...) is outside the map grid`**: the
     map is 20 m x 20 m, centred on where the robot was when the launch
@@ -530,3 +556,18 @@ tone (no waveform or filter). To turn the chimes off: `-p chimes:=false`.
     recording. Ctrl+C, line it up, run again. A tour recorded before the
     Dec 7 update (no `relative_to_start` in the file) only works in the same
     session without moving the robot by hand; record it again.
+12. **After a bump the robot backs up only a few cm** (controller logs
+    `Create 3 backup limit after 0.05 m`): the Create 3 refuses to reverse
+    further because it has no cliff sensors at the back. The launch tries to
+    lift that, but on these robots it cannot reach `motion_control` (see
+    9). Try from Terminal 1 (on the robot):
+    `ros2 param set /motion_control safety_override backup_only`. If that
+    fails too, nothing breaks: the runner still steers around the bumped
+    spot, it just has less room to turn.
+13. **Controller logs `No /scan for 2.3 s; stopped`**: the lidar went quiet,
+    so the robot stops rather than drive blind, and carries on when scans
+    come back. If it lasts, run `ros2 topic info /scan` (two publishers:
+    see the Dec 7 double-driver fix) and `ros2 topic hz /scan` on the
+    desktop and on the robot. Robot fine but desktop not: Wi-Fi. Robot not:
+    restart the lidar motor with
+    `ros2 service call /start_motor std_srvs/srv/Empty "{}"`.

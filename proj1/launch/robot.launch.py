@@ -40,7 +40,12 @@ DISABLE_REFLEXES_SCRIPT = """
 for i in $(seq 1 60); do
   out=$(ros2 param set /motion_control reflexes_enabled false 2>&1)
   case "$out" in
-    *successful*) echo "[proj1] Create 3 reflexes disabled"; exit 0 ;;
+    *successful*)
+      echo "[proj1] Create 3 reflexes disabled"
+      # Let the bump recovery reverse a full foot; by default the Create 3
+      # only backs up a few cm (no cliff sensors at the back).
+      ros2 param set /motion_control safety_override backup_only
+      exit 0 ;;
   esac
   sleep 2
 done

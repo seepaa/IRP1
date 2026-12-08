@@ -1,0 +1,281 @@
+% D.U.C.K. tour guide: obstacle recovery changes, Dec 8, 2026.
+% Companion to the "Dec 8 session" block in docs/SESSION_HANDOFF.md.
+% Build: pdflatex dec8_obstacle_recovery.tex (needs booktabs, tikz).
+
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usepackage{hyperref}
+
+\title{D.U.C.K. Tour Guide: Obstacle Recovery and Tour Tuning\\
+\large Changes and evidence, December 8, 2026}
+\author{Kiara Nelson and Sadia Nowrin}
+\date{CS 4023/5023 Intelligent Robotics, Major Project}
+
+\begin{document}
+\maketitle
+
+\section{Summary}
+
+Robot runs on December 8 showed that the tour guide could look stuck in
+front of a static obstacle such as a chair. It stopped, resumed, stopped
+again, and after two detours on a leg it waited forever. A bump only moved
+the robot back a few centimetres, and the lidar dropped out for over a
+minute twice without the robot stopping. This document records the
+observations, the cause of each problem, the changes made, and the test
+results. It also lists the tour tuning made for the demo (speed, stop
+pause, start chime).
+
+\section{Observations on the robot}
+
+All runs used the robot \texttt{leatherback} and the same five-stop tour
+(55 breadcrumbs, recorded relative to the start pose).
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Run & Outcome & Notes \\
+\midrule
+1 & Completed, 294.8\,s & Stop errors 9.2, 9.9, 9.8, 9.2, 9.6\,cm;
+    two detours near stop 5 worked \\
+2 & Stopped by hand after stop 2 & \texttt{/scan} silent for about
+    75\,s from the stop 2 pause \\
+3 & Stopped by hand after stop 2 & Blocked and clear four times in 17\,s;
+    second detour took 58\,s; \\
+  & & \texttt{/scan} silent from the start of a detour \\
+\bottomrule
+\end{tabular}
+\caption{Tour runs on December 8 before the changes.}
+\end{table}
+
+\paragraph{The stop-and-go loop.}
+The old blocked check looked only at a front sector of $\pm 20^\circ$ within
+0.5\,m. At 0.5\,m that sector is $2 \times 0.5 \tan 20^\circ \approx
+0.36$\,m wide, about the width of the robot itself (0.34\,m) and narrower
+near the robot. An obstacle at the edge of the path, such as a chair leg,
+fell inside the sector, left it when the robot turned slightly, and came
+back when the robot turned toward the next breadcrumb. Each exit counted as
+``way clear'', so the robot resumed and stopped again. The old detour aimed
+at one fixed point 0.6\,m to the side and was limited to two per leg, after
+which the robot only waited.
+
+\paragraph{The short back-up.}
+The Create~3 base limits how far it reverses, because it has no cliff
+sensors at the back. The limit is lifted only by setting the
+\texttt{motion\_control} parameter \texttt{safety\_override} to
+\texttt{backup\_only}.
+
+\paragraph{Lidar dropouts.}
+During both dropouts the TF and odometry messages kept arriving, so the
+network link was up and only the lidar data was missing. The tour runner
+paused its checks, but the reactive controller kept steering on the last
+scan it had received, since it only checked once at start-up that a scan
+had arrived.
+
+\section{Changes}
+
+\subsection{Lane-based blocked check}
+
+The follower now receives every lidar return within 2\,m as a point
+$(x, y)$ in the robot frame ($x$ ahead, $y$ left), instead of four sector
+minimums. For a direction $\theta$ (toward the next breadcrumb at least
+0.3\,m away), each point is split into a distance along the direction and
+a distance across it:
+\begin{align*}
+  a &= x\cos\theta + y\sin\theta, &
+  l &= -x\sin\theta + y\cos\theta .
+\end{align*}
+The lane clearance is the smallest $a \ge 0$ over the points with
+$|l| < w$, where $w = 0.3$\,m is the robot radius (0.17\,m) plus a margin.
+The path is blocked when the clearance is below 0.5\,m. Anything the
+robot's body would touch now counts, not only what is straight ahead
+(Figure~\ref{fig:lane}).
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[scale=2.2]
+  % old cone
+  \fill[red!12] (0,0) -- (20:0.5) arc (20:-20:0.5) -- cycle;
+  \draw[red!70, dashed] (0,0) -- (20:0.5) (0,0) -- (-20:0.5);
+  % new lane
+  \fill[blue!10] (0,-0.3) rectangle (0.5,0.3);
+  \draw[blue!70] (0,-0.3) rectangle (0.5,0.3);
+  % robot
+  \draw[thick] (0,0) circle (0.17);
+  \draw[->, thick] (0,0) -- (0.25,0);
+  % obstacle missed by the cone
+  \fill[black] (0.4,0.2) circle (0.03);
+  \node[right, font=\small] at (0.43,0.2) {chair leg};
+  \node[font=\small, blue!70!black] at (0.25,0.42) {lane, $|l| < 0.3$\,m};
+  \node[font=\small, red!70!black] at (0.62,-0.12) {old $\pm20^\circ$ cone};
+  \draw[<->] (0,-0.4) -- (0.5,-0.4) node[midway, below, font=\small]
+    {0.5\,m};
+\end{tikzpicture}
+\caption{Old cone and new lane, robot frame. A chair leg 0.4\,m ahead
+and 0.2\,m to the side is outside the cone but in the robot's way.}
+\label{fig:lane}
+\end{figure}
+
+\subsection{Hysteresis on resuming}
+
+After stopping, the robot resumes only when the lane has been clear out to
+$0.5 + 0.15 = 0.65$\,m for 1\,s. Something sitting right at the 0.5\,m limit
+can no longer toggle the state on every scan.
+
+\subsection{Steering around the obstacle}
+
+The follower still waits first, because the most common obstacle on a tour
+is a person who will step aside. It starts a detour when either
+\begin{itemize}
+  \item the lane has stayed blocked for 5\,s (was 10\,s), or
+  \item the robot is blocked again within 10\,s of resuming, so the same
+        obstacle is not waited for twice.
+\end{itemize}
+During a detour the robot aims at the breadcrumb four steps (about 1\,m)
+further along, never past the next stop. If an obstacle sits on that
+breadcrumb, the target moves further along. Each cycle, the follower checks
+candidate headings every $5^\circ$ around the robot and picks the one
+closest to the target whose lane is clear for 0.6\,m (0.35\,m if nothing
+better is open). Headings on the other side from the first choice cost an
+extra $30^\circ$, so the robot keeps going around the same way instead of
+turning back and forth. The detour ends as soon as the straight lane to the
+target breadcrumb is clear, and the tour continues from that breadcrumb.
+If no heading is open, or the detour has lasted 30\,s, the robot stops and
+returns to the blocked state, so it waits and tries again instead of
+wandering off. The limit of two detours per leg was removed.
+
+\subsection{Bump recovery and bump memory}
+
+The controller's highest-priority behavior now handles a bump in three
+phases: stop for 3\,s, reverse 0.3048\,m (1\,ft) at 0.1\,m/s, then hand
+control back. Reversing ends early if the Create~3 reports a
+\texttt{BACKUP\_LIMIT} hazard, or after three times the expected time if the
+wheels slip. A cliff or wheel drop still stops the robot, even while
+reversing. The launch file now also tries to set \texttt{safety\_override}
+to \texttt{backup\_only}.
+
+The tour runner records the spot just in front of the bumper (0.25\,m
+ahead, three points across 0.24\,m) in the odometry frame and adds it to
+the obstacle points for 60\,s. The follower then steers around obstacles
+the lidar cannot see, such as a low chair rail, instead of driving into
+them again.
+
+\subsection{Stop on stale lidar data}
+
+A new controller behavior, \texttt{no\_scan}, sits just below teleop. When
+no scan has arrived for 1\,s it stops the robot and logs
+\texttt{No /scan for X s; stopped}. Driving resumes as soon as scans
+return. Keyboard control still works during a dropout.
+
+\subsection{Tour tuning for the demo}
+
+\begin{itemize}
+  \item Top speed on the tour: 0.10 to 0.12\,m/s.
+  \item Pause at each stop: 10 to 5\,s.
+  \item A ``quack quack'' chime when the tour starts. It is sent once the
+        robot's speaker topic has a subscriber, because a message
+        published before discovery finishes is lost.
+\end{itemize}
+
+\section{Parameters}
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Node & Parameter & Default & Meaning \\
+\midrule
+runner & \texttt{half\_width} & 0.3\,m & half the lane the robot needs \\
+runner & \texttt{block\_distance} & 0.5\,m & stop when the lane is shorter \\
+runner & \texttt{release\_margin} & 0.15\,m & extra room needed to resume \\
+runner & \texttt{detour\_after} & 5\,s & wait before going around \\
+runner & \texttt{reblock\_window} & 10\,s & blocked again this soon: go
+         around \\
+runner & \texttt{detour\_ahead} & 4 & breadcrumbs to the rejoin point \\
+runner & \texttt{detour\_lookahead} & 0.6\,m & open lane wanted while going
+         around \\
+runner & \texttt{detour\_timeout} & 30\,s & then wait and try again \\
+runner & \texttt{bump\_memory} & 60\,s & how long a bumped spot counts \\
+runner & \texttt{max\_speed} & 0.12\,m/s & top speed on the tour \\
+runner & \texttt{pause\_duration} & 5\,s & pause at each stop \\
+controller & \texttt{bump\_wait} & 3\,s & stop after a bump \\
+controller & \texttt{bump\_backup} & 0.3048\,m & reverse distance
+             (0 = plain stop) \\
+controller & \texttt{bump\_backup\_speed} & 0.1\,m/s & reverse speed \\
+controller & \texttt{scan\_timeout} & 1.0\,s & stop when scans are older \\
+\bottomrule
+\end{tabular}
+\caption{New and changed parameters. Removed: \texttt{detour\_offset},
+\texttt{max\_detours}, \texttt{detour\_block\_distance}.}
+\end{table}
+
+\section{Testing}
+
+The follower and perception code have no ROS imports, so they are tested
+with plain \texttt{pytest}. All 69 tests pass. Fourteen new recovery tests
+cover the lane check, hysteresis, choice of side, sticking to one side,
+going around without a second wait, rejoining, never passing a stop, a
+blocked rejoin point, and being boxed in. Three of them drive the follower
+in a kinematic simulation at 10\,Hz along a straight 4\,m leg
+(Table~\ref{tab:sim}). The chair is a 0.45\,m square outline.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}lrrrl@{}}
+\toprule
+Scenario & Time & Max sideways & Closest to bumper & Events \\
+\midrule
+Chair centred on the path & 52.0\,s & 0.54\,m & 0.13\,m &
+  blocked, detour, resumed, done \\
+Chair 0.25\,m off the path & 46.9\,s & 0.29\,m & 0.13\,m &
+  blocked, detour, resumed, done \\
+Two chairs, 0.75\,m gap & 38.7\,s & 0.00\,m & 0.21\,m & done \\
+\bottomrule
+\end{tabular}
+\caption{Simulated legs. ``Closest to bumper'' is the closest obstacle
+point to the robot's centre minus its 0.17\,m radius. Each blocked run
+includes the 5\,s wait.}
+\label{tab:sim}
+\end{table}
+
+The simulation does not model lidar occlusion, sensor noise, or wheel slip,
+so robot tests are still needed: a chair on the path, a deliberate bump,
+and a lidar dropout.
+
+\section{Limitations and future work}
+
+\begin{itemize}
+  \item The detour is local: it only sees what the lidar sees now (plus
+        remembered bumps). A dead end larger than the lidar range, or a
+        blocked doorway, needs a global planner such as A* on the
+        occupancy map, which is the stretch goal.
+  \item The robot cannot tell a person from a chair, so it always waits
+        5\,s before going around.
+  \item Reversing is blind: nothing senses what is behind the robot.
+  \item On the lab robots the Create~3 \texttt{motion\_control} node is
+        behind a relay, so the launch file may not be able to lift the
+        back-up limit. The steering detour still works with a short
+        back-up, with less room to turn.
+  \item The reactive controller's escape and avoid behaviors (1\,ft) are
+        still underneath as a safety net and can briefly take over during a
+        tight detour.
+\end{itemize}
+
+\section{Talking points}
+
+\begin{itemize}
+  \item ``The old check looked through a cone narrower than the robot, so
+        a chair at the edge kept appearing and disappearing. Now it checks
+        a lane as wide as the robot.''
+  \item ``It waits first, because people move. If the obstacle is still
+        there after 5 seconds, it steers around it and rejoins the tour.''
+  \item ``If it bumps into something the lidar cannot see, it remembers
+        the spot and steers around it next time.''
+  \item ``If the lidar goes quiet, the robot stops instead of driving
+        blind.''
+\end{itemize}
+
+\end{document}

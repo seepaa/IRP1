@@ -5,11 +5,15 @@ Behaviors, highest priority first. Each behavior is its own method that
 returns a velocity command when it wants control this cycle, or ``None`` to
 let a lower-priority behavior act (the first non-``None`` command wins):
 
-1. halt        -- stop while any bumper is pressed (and, by default, on a
-                  cliff or wheel drop).
+1. halt        -- on a bump: stop for ``bump_wait`` s (3), back up
+                  ``bump_backup`` m (1 ft), then hand back control, so the
+                  tour runner steers back onto its breadcrumbs. Stop while
+                  a cliff or wheel drop is detected (by default).
 2. teleop      -- keyboard commands from ``/teleop_cmd``. The keyboard node
                   publishes once per key press, so the last command is held
                   for ``teleop_timeout`` seconds before autonomy resumes.
+   no_scan     -- stop if no scan has arrived for ``scan_timeout`` seconds:
+                  the behaviors below would steer by stale lidar data.
 3. escape      -- (roughly) symmetric obstacles within 1 ft in front: turn to
                   face away, 180 +/- 30 deg. Fixed action pattern: once
                   started it finishes even if the obstacle disappears.
@@ -80,6 +84,12 @@ def lookup_sensor_transform(tf_buffer, base_frame, sensor_frame):
     return None
 
 
+def fresh_hazard(node, now):
+    """Return True if the latest hazard message is recent enough to trust."""
+    return (node.hazard_time is not None and now - node.hazard_time
+            <= Duration(seconds=node.hazard_timeout))
+
+
 class SubsumptionController(Node):
     """Priority-arbitrated reactive controller (see module docstring)."""
 
@@ -122,6 +132,14 @@ class SubsumptionController(Node):
             'hazard_timeout', 0.5).value                         # s
         self.halt_on_cliff = self.declare_parameter(
             'halt_on_cliff', True).value
+        # Bump recovery: wait, then reverse this far. bump_backup:=0.0 makes
+        # a bump only stop the robot while the bumper is pressed.
+        self.bump_wait = self.declare_parameter(
+            'bump_wait', 3.0).value                              # s
+        self.bump_backup = self.declare_parameter(
+            'bump_backup', 1.0 * FOOT).value                     # m
+        self.bump_backup_speed = self.declare_parameter(
+            'bump_backup_speed', 0.1).value                      # m/s
         # teleop_twist_keyboard publishes once per key press, so keep the
         # last key in charge this long before handing back to autonomy.
         self.teleop_timeout = self.declare_parameter(
@@ -130,6 +148,9 @@ class SubsumptionController(Node):
         # crashed or stalled runner stops steering almost at once.
         self.nav_timeout = self.declare_parameter(
             'nav_timeout', 0.5).value                            # s
+        # Stop when the lidar goes quiet (Wi-Fi dropouts, stalled driver).
+        self.scan_timeout = self.declare_parameter(
+            'scan_timeout', 1.0).value                           # s
         rate = self.declare_parameter('control_rate_hz', 10.0).value
 
         cmd_type = TwistStamped if self.stamped else Twist
@@ -158,8 +179,17 @@ class SubsumptionController(Node):
 
         # Sensor state.
         self.halt_hazard = False
+        self.bumped = False
+        self.cliff_hazard = False   # cliff or wheel drop (if halt_on_cliff)
         self.hazard_time = None
+
+        # Bump recovery state: None, 'wait' or 'backup'.
+        self.bump_phase = None
+        self.bump_phase_start = None    # rclpy Time the phase began
+        self.backup_origin = None       # (x, y) odom where backing began
         self.scan_ready = False
+        self.scan_time = None
+        self.backup_limited = False  # Create 3 refuses to reverse further
         self.front_left_dist = math.inf
         self.front_right_dist = math.inf
         self.scan_yaw_offset = None
@@ -186,6 +216,7 @@ class SubsumptionController(Node):
         self.behaviors = (
             ('halt', self.halt),
             ('teleop', self.teleop),
+            ('no_scan', self.no_scan),
             ('escape', self.escape),
             ('avoid', self.avoid),
             ('nav', self.nav),
@@ -206,6 +237,12 @@ class SubsumptionController(Node):
         if self.halt_on_cliff:
             halt_types |= {HazardDetection.CLIFF, HazardDetection.WHEEL_DROP}
         self.halt_hazard = any(d.type in halt_types for d in msg.detections)
+        self.bumped = any(
+            d.type == HazardDetection.BUMP for d in msg.detections)
+        self.cliff_hazard = any(d.type in halt_types - {HazardDetection.BUMP}
+                                for d in msg.detections)
+        self.backup_limited = any(
+            d.type == HazardDetection.BACKUP_LIMIT for d in msg.detections)
         self.hazard_time = self.get_clock().now()
 
     def teleop_callback(self, msg):
@@ -256,6 +293,7 @@ class SubsumptionController(Node):
         self.front_left_dist = left
         self.front_right_dist = right
         self.scan_ready = True
+        self.scan_time = self.get_clock().now()
 
     def lidar_yaw_offset(self, lidar_frame):
         """Return the lidar's yaw relative to the base frame, or None."""
@@ -305,13 +343,64 @@ class SubsumptionController(Node):
     # ------------------------------------------------------------------
 
     def halt(self):
-        """1. Stop while any bumper is pressed (or cliff / wheel drop)."""
-        if not self.halt_hazard:
+        """1. Bump: wait, back up, release. Cliff / wheel drop: stop."""
+        now = self.get_clock().now()
+        if not fresh_hazard(self, now):
+            # Hazard messages stopped: treat everything as released.
+            self.halt_hazard = self.bumped = self.cliff_hazard = False
+            self.backup_limited = False
+        if self.bump_backup > 0.0:
+            cmd = self.bump_recovery(now)
+            if cmd is not None:
+                return cmd
+            if self.cliff_hazard:
+                return self.make_cmd(0.0, 0.0)    # cliff or wheel drop
             return None
-        age = self.get_clock().now() - self.hazard_time
-        if age > Duration(seconds=self.hazard_timeout):
-            self.halt_hazard = False  # Hazard messages stopped: released.
+        return self.make_cmd(0.0, 0.0) if self.halt_hazard else None
+
+    def bump_recovery(self, now):
+        """Stop ``bump_wait`` s after a bump, then reverse ``bump_backup`` m."""
+        if self.bump_phase is None:
+            if not self.bumped:
+                return None
+            self.get_logger().info(
+                f'Bump: waiting {self.bump_wait:.0f} s, then backing up')
+            self.bump_phase, self.bump_phase_start = 'wait', now
+        if self.bump_phase == 'wait':
+            if now - self.bump_phase_start < Duration(seconds=self.bump_wait):
+                return self.make_cmd(0.0, 0.0)
+            self.bump_phase, self.bump_phase_start = 'backup', now
+            self.backup_origin = (self.last_x, self.last_y)
+        if self.cliff_hazard:
+            return self.make_cmd(0.0, 0.0)    # cliff or wheel drop: hold
+        backed = math.hypot(self.last_x - self.backup_origin[0],
+                            self.last_y - self.backup_origin[1])
+        # Time limit in case the wheels slip or the robot is pinned.
+        limit = Duration(seconds=3.0 * self.bump_backup
+                         / self.bump_backup_speed)
+        if self.backup_limited:
+            # The Create 3 will not reverse further without its safety
+            # override; stop trying so the tour can steer away instead.
+            self.get_logger().warn(
+                f'Create 3 backup limit after {backed:.2f} m; see README '
+                '(safety_override)', throttle_duration_sec=10.0)
+            self.bump_phase = None
             return None
+        if backed >= self.bump_backup or now - self.bump_phase_start > limit:
+            self.get_logger().info(
+                f'Backed up {backed:.2f} m; back to the tour')
+            self.bump_phase = None
+            return None
+        return self.make_cmd(-self.bump_backup_speed, 0.0)
+
+    def no_scan(self):
+        """Stop while the lidar is silent; carry on when scans return."""
+        age = self.get_clock().now() - self.scan_time
+        if age <= Duration(seconds=self.scan_timeout):
+            return None
+        self.get_logger().warn(
+            f'No /scan for {age.nanoseconds * 1e-9:.1f} s; stopped',
+            throttle_duration_sec=5.0)
         return self.make_cmd(0.0, 0.0)
 
     def teleop(self):

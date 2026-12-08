@@ -261,8 +261,8 @@ Last updated Dec 7, 2026.
   key does both. The distance rule stops duplicates: the keyboard can send
   zero commands more than once at the same spot. Only the recorder listens,
   so outside recording `k` just stops the robot.
-- **Tested:** distance rule with pytest (`should_auto_mark`); robot test
-  pending.
+- **Tested:** distance rule with pytest (`should_auto_mark`); works on the
+  robot.
 - **Poster:** Approach details (teach phase).
 - **Talking point:** "Teaching a tour is just driving it: press stop at each
   exhibit, and that spot becomes a stop."
@@ -402,8 +402,6 @@ Last updated Dec 7, 2026.
   six-step "real duck" version were tried; Kiara kept the original.
 - **Limit:** the Create 3 speaker takes only pitch and length per note, no
   waveform or filter, so character comes from pitch steps and rhythm.
-- **Tool:** a browser chime board (link in the handoff) to hear and edit
-  tunes and copy them back as Python or as a `ros2 topic pub` command.
 - **Poster:** Approach details (human-robot interaction); D.U.C.K. theme.
 - **Talking point:** "The robot quacks when its ducklings fall behind."
 
